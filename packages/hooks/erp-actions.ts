@@ -431,6 +431,10 @@ export type PrintBatchDetail = {
     // not print and what is left to do ("" when none). Absent from an ERP
     // that predates it.
     note?: string;
+    // A Skipped one whose label came out anyway or still will (printed
+    // before, or held by another unfinished batch). Absent from an ERP
+    // that predates it.
+    printed_elsewhere?: boolean;
   }>;
   error?: string | null;
 };

@@ -49,11 +49,12 @@ import {
 // of orders whose address was resolved get their own section, last. The run
 // logic (order, Stop, Retry, what a release skips) lives in ./picklist too.
 //
-// A label the ERP's print batch leaves out (an order refunded or cancelled
-// after its label was bought, a label printed before) is no silent printer:
-// after Print the row says "N skipped", and a notice above the list names
-// each such label by its order number with the ERP's own reason, until the
-// popup is closed — however the rest of the row went.
+// A bought label the ERP's print batch leaves out for good (an order refunded
+// or cancelled after its label was bought) is no silent printer: after Print
+// the row says "N skipped", and a notice above the list names each such
+// label by its order number with the ERP's own reason, until the popup is
+// closed — however the rest of the row went. A label the ERP says came out
+// before or prints in another batch is waited for as always.
 //
 // The operator confirms every row (picked + labeled); the closing button
 // only unlocks when everything is confirmed.
@@ -544,15 +545,10 @@ export function PicklistDialog({
       watchFailed ? failedIds : undefined,
       watch?.fetchSkipped,
     );
-    // Not the purchases this row released as failed itself: its own Retry
-    // (or the question before Print) names those already.
+    // Only bought labels: one released as failed is never dropped from the
+    // wait (it may print on its own), and its own Retry names it.
     const skippedNow = confirmation.skipped ?? [];
-    noteSkipped(
-      key,
-      targets,
-      watch?.snapshot(),
-      skippedNow.filter((id) => !failedIds.includes(id)),
-    );
+    noteSkipped(key, targets, watch?.snapshot(), skippedNow);
     const failure = printVerdict(
       targets,
       failedIds,

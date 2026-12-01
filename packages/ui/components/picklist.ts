@@ -491,15 +491,17 @@ export async function retrying<T>(
 // with a Retry while its paper is on its way.
 //
 // fetchSkipped (a row printed as an ERP print batch): the subset of `wanted`
-// the batch skipped and says why (skippedIds) — an order refunded or
-// cancelled since its label was bought (30-11), a label printed before or
-// moved on to another batch. The batch never prints those, so they are not
-// waited for: they come back in `skipped`, never in `unconfirmed`, and the
-// row does not blame a silent printer for them. The job decides what it
-// skips before it prints anything, so the batch is asked after every tick
-// that confirmed labels, otherwise every skipCheckMs, and once more before a
-// verdict would call labels unconfirmed. A failed ask is asked again later.
-// Without it the answer is exactly the one it always was.
+// — always some of `ids`, the bought labels — whose label the ERP says will
+// not come out at all (skippedIds): an order refunded or cancelled since its
+// label was bought (30-11). They are not waited for: they come back in
+// `skipped`, never in `unconfirmed`, and the row does not blame a silent
+// printer for them. `alsoIds` are never asked about: one released as failed
+// may print on its own after all, and must count as printed when it does.
+// The job decides what it skips before it prints anything, so the batch is
+// asked at the first confirmation, then at most every skipCheckMs, and once
+// more right before a verdict would call labels unconfirmed — never after.
+// A failed ask is asked again later. Without it the answer is exactly the
+// one it always was.
 export const SKIP_CHECK_MS = 15_000;
 
 export async function awaitPrintConfirmation({
@@ -547,19 +549,17 @@ export async function awaitPrintConfirmation({
   let deadline = now() + idleTimeoutMs;
   // Set when the last of `ids` is confirmed: how long `extra` still gets.
   let graceEnd: number | null = null;
-  let lastSkipCheck = now();
+  const started = now();
+  let lastSkipCheck: number | null = null;
   const watched = () => [...Array.from(pending), ...Array.from(extra)];
   const checkSkipped = async () => {
-    if (!fetchSkipped || pending.size + extra.size === 0) return;
+    if (!fetchSkipped || pending.size === 0) return;
     lastSkipCheck = now();
     try {
-      const gone = (await fetchSkipped(watched())).filter(
-        (id) => pending.has(id) || extra.has(id),
+      const gone = (await fetchSkipped(Array.from(pending))).filter((id) =>
+        pending.has(id),
       );
-      gone.forEach((id) => {
-        pending.delete(id);
-        extra.delete(id);
-      });
+      gone.forEach((id) => pending.delete(id));
       skipped.push(...gone);
     } catch {
       // Asked again on the next occasion.
@@ -586,9 +586,10 @@ export async function awaitPrintConfirmation({
     } catch {
       // Keep polling until the (idle) deadline.
     }
-    if (confirmedNew || now() - lastSkipCheck >= skipCheckMs) {
-      await checkSkipped();
-    }
+    const sinceSkipCheck = now() - (lastSkipCheck ?? started);
+    const askNow =
+      (confirmedNew && lastSkipCheck === null) || sinceSkipCheck >= skipCheckMs;
+    if (askNow) await checkSkipped();
     const time = now();
     if (ids.length > 0 && pending.size === 0 && graceEnd === null) {
       graceEnd = time + graceMs;
@@ -599,7 +600,7 @@ export async function awaitPrintConfirmation({
       (graceEnd !== null ? time >= graceEnd : time >= deadline);
     if (verdict) {
       // One last look before labels are called unconfirmed.
-      if (pending.size > 0 && lastSkipCheck < time && !signal?.aborted) {
+      if (pending.size > 0 && !askNow && !signal?.aborted) {
         await checkSkipped();
       }
       break;
@@ -895,6 +896,11 @@ export interface BatchSnapshot {
     // did not print and what is left to do ("" when none). Absent from an
     // ERP that predates it.
     note?: string;
+    // A Skipped item whose label came out anyway or still will: printed
+    // before, or held by another unfinished batch ("Moved to ..."). Read by
+    // the ERP from the shipment and that batch, not from the note. Absent
+    // from an ERP that predates it.
+    printed_elsewhere?: boolean;
   }>;
 }
 
@@ -964,11 +970,14 @@ export interface SkippedLabel {
 // For a Skipped item whose note is empty.
 export const SKIPPED_WITHOUT_REASON = "Not printed; the ERP gave no reason.";
 
-// The items the batch skipped and says why: an ERP that predates the note
-// sends none, and then nothing is skipped here — the popup is what it was.
+// The items the batch skipped whose label comes out nowhere — the ERP says
+// so (printed_elsewhere false), never the note's wording. One printed before
+// or held by another batch is not among them: the row keeps waiting for it
+// and counts it printed when it is. An ERP that does not say sends nothing
+// here, and the popup is what it was.
 const explainedSkips = (snapshot: BatchSnapshot | null | undefined) =>
   (snapshot?.items ?? []).filter(
-    (item) => item.state === SKIPPED && typeof item.note === "string",
+    (item) => item.state === SKIPPED && item.printed_elsewhere === false,
   );
 
 export const skippedIds = (

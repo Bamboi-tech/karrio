@@ -52,8 +52,9 @@ import {
   RowState,
   ShipmentSummary,
   SKIPPED_WITHOUT_REASON,
-  skippedIds,
   skippedLabels,
+  skippedReasons,
+  skipWatcher,
   unboughtLabels,
   unqueueRows,
 } from "../components/picklist";
@@ -529,19 +530,48 @@ describe("awaitPrintConfirmation", () => {
       expect(stream.now()).toBeGreaterThanOrEqual(3_000 + 180_000);
     });
 
-    it("asks again later when the ERP does not answer", async () => {
+    it("goes on waiting when the ERP's status fails or times out, and drops the label once it answers", async () => {
+      // The popup's real path (skipWatcher → freshSnapshot): a failed or
+      // slow status never throws, it answers with the last one known — none
+      // yet — so nothing is dropped and the batch is asked again later.
       const stream = printStream({ shp_1: 3_000 });
-      let calls = 0;
+      const answered: BatchSnapshot = {
+        batch: "KPB-1",
+        status: "Printed",
+        items: [
+          {
+            karrio_shipment_id: "shp_2",
+            label_attached: false,
+            state: "Skipped",
+            note: "Cancelled while the batch stood ready; not printed.",
+            printed_elsewhere: false,
+          },
+        ],
+      };
+      const never = new Promise<never>(() => undefined);
+      let asks = 0;
+      let timeouts = 0;
+      const watcher = skipWatcher({
+        batch: "KPB-1",
+        fetchStatus: async () => {
+          asks += 1;
+          if (asks === 1) throw new Error("424");
+          if (asks === 2) return never;
+          return { batches: [answered] };
+        },
+        timeoutMs: 3_000,
+        // Only the second ask runs out of time.
+        timeout: () => {
+          timeouts += 1;
+          return timeouts === 2 ? Promise.resolve() : never;
+        },
+      });
 
       const result = await awaitPrintConfirmation({
         ids: ["shp_1", "shp_2"],
         ...batch,
         ...stream,
-        fetchSkipped: async (wanted: string[]) => {
-          calls += 1;
-          if (calls === 1) throw new Error("424");
-          return wanted.filter((id) => id === "shp_2");
-        },
+        fetchSkipped: watcher.fetchSkipped,
         skipCheckMs: 15_000,
       });
 
@@ -550,8 +580,9 @@ describe("awaitPrintConfirmation", () => {
         unconfirmed: [],
         skipped: ["shp_2"],
       });
-      // Failed right after the 3 s confirmation, answered 15 s later.
-      expect(stream.now()).toBe(18_000);
+      // Failed at 3 s, timed out at 18 s, answered at 33 s.
+      expect(asks).toBe(3);
+      expect(stream.now()).toBe(33_000);
     });
 
     it("never drops a label released as failed, even one the batch skipped: it may print on its own", async () => {
@@ -1850,22 +1881,29 @@ const printedWithSkips: BatchSnapshot = {
   ],
 };
 
-describe("skippedIds", () => {
-  it("names the skipped items whose label the ERP says comes out nowhere, whatever its note", () => {
-    expect(skippedIds(printedWithSkips)).toEqual(["shp_2", "shp_3", "shp_4"]);
+describe("skippedReasons", () => {
+  const ids = (snapshot: BatchSnapshot | null | undefined) =>
+    Array.from(skippedReasons(snapshot).keys());
+
+  it("names the skipped items whose label the ERP says comes out nowhere, with the note as it wrote it", () => {
+    expect(Array.from(skippedReasons(printedWithSkips))).toEqual([
+      ["shp_2", REFUNDED],
+      ["shp_3", CANCELLED],
+      ["shp_4", SKIPPED_WITHOUT_REASON],
+    ]);
   });
 
   it("never names one printed before or held by another batch: that label comes out", () => {
     // Told apart by printed_elsewhere, never by the note's wording.
-    expect(skippedIds(printedWithSkips)).not.toContain("shp_6");
-    expect(skippedIds(printedWithSkips)).not.toContain("shp_7");
+    expect(ids(printedWithSkips)).not.toContain("shp_6");
+    expect(ids(printedWithSkips)).not.toContain("shp_7");
   });
 
   it("names nothing for an ERP that does not say where the label went: the popup waits as it did", () => {
-    expect(skippedIds(printedWithSkips)).not.toContain("shp_8");
-    expect(skippedIds(skippedBatch)).toEqual([]);
-    expect(skippedIds(null)).toEqual([]);
-    expect(skippedIds(undefined)).toEqual([]);
+    expect(ids(printedWithSkips)).not.toContain("shp_8");
+    expect(ids(skippedBatch)).toEqual([]);
+    expect(ids(null)).toEqual([]);
+    expect(ids(undefined)).toEqual([]);
   });
 });
 
@@ -1878,7 +1916,11 @@ describe("skippedLabels", () => {
 
   it("names them as the warehouse does, in print order, with the ERP's reason as it wrote it", () => {
     expect(
-      skippedLabels(printedWithSkips, ["shp_4", "shp_3", "shp_2"], targets),
+      skippedLabels(
+        skippedReasons(printedWithSkips),
+        ["shp_4", "shp_3", "shp_2"],
+        targets,
+      ),
     ).toEqual([
       { id: "shp_2", orderLabel: "#1002", labels: 1, reason: REFUNDED },
       { id: "shp_3", orderLabel: "#1003", labels: 2, reason: CANCELLED },
@@ -1894,13 +1936,101 @@ describe("skippedLabels", () => {
   it("names a shipment that is not on the row by its id, and leaves out a label that came out", () => {
     expect(
       skippedLabels(
-        printedWithSkips,
+        skippedReasons(printedWithSkips),
         ["shp_1", "shp_2", "shp_6", "shp_7", "shp_9"],
         [],
       ),
     ).toEqual([
       { id: "shp_2", orderLabel: "shp_2", labels: 1, reason: REFUNDED },
     ]);
+  });
+});
+
+describe("skipWatcher", () => {
+  const never = () => new Promise<never>(() => undefined);
+  const item = (
+    id: string,
+    state: string,
+    note: string,
+    printedElsewhere: boolean,
+  ) => ({
+    karrio_shipment_id: id,
+    label_attached: false,
+    state,
+    note,
+    printed_elsewhere: printedElsewhere,
+  });
+  const targets = [
+    summary("shp_2", "DHL", "#1002"),
+    summary("shp_3", "DHL", "#1003"),
+  ];
+
+  it("keeps a dropped label as it was dropped, whatever a later answer says about it", async () => {
+    // The row's count leaves a dropped label out for good, so the notice
+    // must keep naming it: a later answer saying it prints elsewhere
+    // (moved on, or late after all) must not make it vanish from both.
+    const answers: BatchSnapshot[] = [
+      {
+        batch: "KPB-1",
+        status: "Printing",
+        items: [
+          item("shp_2", "Skipped", REFUNDED, false),
+          item("shp_3", "Waiting", "", false),
+        ],
+      },
+      {
+        batch: "KPB-1",
+        status: "Printed",
+        items: [
+          item("shp_2", "Skipped", "Moved to print batch KPB-2.", true),
+          item("shp_3", "Skipped", CANCELLED, false),
+        ],
+      },
+    ];
+    const watcher = skipWatcher({
+      batch: "KPB-1",
+      fetchStatus: async () => ({ batches: answers.splice(0, 1) }),
+      timeoutMs: 3_000,
+      timeout: never,
+    });
+
+    expect(await watcher.fetchSkipped(["shp_2", "shp_3"])).toEqual(["shp_2"]);
+    expect(await watcher.fetchSkipped(["shp_3"])).toEqual(["shp_3"]);
+    expect(skippedLabels(watcher.reasons(), ["shp_2", "shp_3"], targets)).toEqual([
+      { id: "shp_2", orderLabel: "#1002", labels: 1, reason: REFUNDED },
+      { id: "shp_3", orderLabel: "#1003", labels: 1, reason: CANCELLED },
+    ]);
+  });
+
+  it("answers only about what it was asked, and nothing while the ERP fails", async () => {
+    const watcher = skipWatcher({
+      batch: "KPB-1",
+      fetchStatus: () => Promise.reject(new Error("424")),
+      timeoutMs: 3_000,
+      timeout: never,
+    });
+    expect(await watcher.fetchSkipped(["shp_2"])).toEqual([]);
+    expect(watcher.reasons().size).toBe(0);
+
+    const answering = skipWatcher({
+      batch: "KPB-1",
+      fetchStatus: async () => ({
+        batches: [
+          {
+            batch: "KPB-1",
+            status: "Printed",
+            items: [
+              item("shp_2", "Skipped", REFUNDED, false),
+              item("shp_3", "Skipped", CANCELLED, false),
+            ],
+          },
+        ],
+      }),
+      timeoutMs: 3_000,
+      timeout: never,
+    });
+    expect(await answering.fetchSkipped(["shp_3"])).toEqual(["shp_3"]);
+    expect(Array.from(answering.reasons().keys())).toEqual(["shp_3"]);
   });
 });
 

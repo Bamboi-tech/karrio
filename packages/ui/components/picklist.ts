@@ -492,7 +492,7 @@ export async function retrying<T>(
 //
 // fetchSkipped (a row printed as an ERP print batch): the subset of `wanted`
 // — always some of `ids`, the bought labels — whose label the ERP says will
-// not come out at all (skippedIds): an order refunded or cancelled since its
+// not come out at all (skipWatcher): an order refunded or cancelled since its
 // label was bought (30-11). They are not waited for: they come back in
 // `skipped`, never in `unconfirmed`, and the row does not blame a silent
 // printer for them. `alsoIds` are never asked about: one released as failed
@@ -970,34 +970,35 @@ export interface SkippedLabel {
 // For a Skipped item whose note is empty.
 export const SKIPPED_WITHOUT_REASON = "Not printed; the ERP gave no reason.";
 
-// The items the batch skipped whose label comes out nowhere — the ERP says
-// so (printed_elsewhere false), never the note's wording. One printed before
-// or held by another batch is not among them: the row keeps waiting for it
-// and counts it printed when it is. An ERP that does not say sends nothing
-// here, and the popup is what it was.
-const explainedSkips = (snapshot: BatchSnapshot | null | undefined) =>
-  (snapshot?.items ?? []).filter(
-    (item) => item.state === SKIPPED && item.printed_elsewhere === false,
-  );
-
-export const skippedIds = (
+// The items the batch skipped whose label comes out nowhere, each with the
+// ERP's note as it wrote it — the ERP says so (printed_elsewhere false),
+// never the note's wording. One printed before or held by another batch is
+// not among them: the row keeps waiting for it and counts it printed when it
+// is. An ERP that does not say sends nothing here, and the popup is what it
+// was.
+export const skippedReasons = (
   snapshot: BatchSnapshot | null | undefined,
-): string[] => explainedSkips(snapshot).map((item) => item.karrio_shipment_id);
-
-// Those of `ids` the batch skipped, named in print order (rowPrintOrder) —
-// a shipment that is not on the row by its id, as one label.
-export function skippedLabels(
-  snapshot: BatchSnapshot | null | undefined,
-  ids: string[],
-  targets: ShipmentSummary[],
-): SkippedLabel[] {
-  const reasons = new Map(
-    explainedSkips(snapshot)
-      .filter((item) => ids.includes(item.karrio_shipment_id))
+): Map<string, string> =>
+  new Map(
+    (snapshot?.items ?? [])
+      .filter(
+        (item) => item.state === SKIPPED && item.printed_elsewhere === false,
+      )
       .map((item) => [
         item.karrio_shipment_id,
         (item.note ?? "").trim() || SKIPPED_WITHOUT_REASON,
       ]),
+  );
+
+// Those of `ids` with a reason, named in print order (rowPrintOrder) — a
+// shipment that is not on the row by its id, as one label.
+export function skippedLabels(
+  skipped: ReadonlyMap<string, string>,
+  ids: string[],
+  targets: ShipmentSummary[],
+): SkippedLabel[] {
+  const reasons = new Map(
+    Array.from(skipped).filter(([id]) => ids.includes(id)),
   );
   const onRow = rowPrintOrder(targets).filter((target) =>
     reasons.has(target.id),
@@ -1152,6 +1153,49 @@ export function freshSnapshot({
     () => known,
   );
   return Promise.race([asked, timeout(timeoutMs).then(() => known)]);
+}
+
+// The fetchSkipped of one Print (awaitPrintConfirmation): asks the batch
+// fresh each time (freshSnapshot — a failed or slow ERP answers with the
+// last status known, so nothing new is dropped) and names those of `wanted`
+// the batch skipped. A label dropped keeps the reason it was dropped with:
+// the row's count leaves it out for good, so the notice must keep naming it,
+// whatever a later answer says about it.
+export function skipWatcher({
+  batch,
+  fetchStatus,
+  timeoutMs,
+  timeout,
+}: {
+  batch: string;
+  fetchStatus: (batches: string[]) => Promise<{ batches: BatchSnapshot[] }>;
+  timeoutMs: number;
+  timeout?: (ms: number) => Promise<unknown>;
+}): {
+  fetchSkipped: (wanted: string[]) => Promise<string[]>;
+  reasons: () => Map<string, string>;
+} {
+  let last: BatchSnapshot | null | undefined;
+  const dropped = new Map<string, string>();
+  return {
+    fetchSkipped: async (wanted) => {
+      last = await freshSnapshot({
+        batch,
+        known: last,
+        fetchStatus,
+        timeoutMs,
+        ...(timeout ? { timeout } : {}),
+      });
+      const skipped = Array.from(skippedReasons(last)).filter(([id]) =>
+        wanted.includes(id),
+      );
+      skipped
+        .filter(([id]) => !dropped.has(id))
+        .forEach(([id, reason]) => dropped.set(id, reason));
+      return skipped.map(([id]) => id);
+    },
+    reasons: () => new Map(dropped),
+  };
 }
 
 // The ready row's "27/29": labels (boxes) the ERP already holds over the

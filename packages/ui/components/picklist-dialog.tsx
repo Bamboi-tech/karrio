@@ -94,8 +94,8 @@ import {
   releaseFailedIds,
   resumePoll,
   rowPrintOrder,
-  skippedIds,
   skippedLabels,
+  skipWatcher,
   stackKey,
   unboughtLabels,
   unqueueRows,
@@ -466,39 +466,37 @@ export function PicklistDialog({
   });
 
   // A row printed as an ERP print batch asks, while it waits for the
-  // printer, which of its labels the batch skipped (one fresh status of that
-  // batch per ask, freshSnapshot); the last answer names them afterwards.
-  // Null without a batch or a status API: the wait is what it always was.
+  // printer, which of its labels the batch skipped (skipWatcher: one fresh
+  // status of that batch per ask), and keeps each dropped label's reason as
+  // it was dropped. Null without a batch or a status API: the wait is what
+  // it always was.
   const skipWatch = (batch: string | null | undefined) => {
     const fetchStatus = statusRef.current;
     if (!batch || !fetchStatus) return null;
-    let last: BatchSnapshot | undefined;
-    return {
-      fetchSkipped: async (wanted: string[]) => {
-        const fresh = await freshSnapshot({
-          batch,
-          known: last,
-          fetchStatus,
-          timeoutMs: PRINT_STATUS_TIMEOUT_MS,
-        });
-        last = fresh ?? undefined;
-        return skippedIds(fresh).filter((id) => wanted.includes(id));
-      },
-      snapshot: () => last,
-    };
+    return skipWatcher({
+      batch,
+      fetchStatus,
+      timeoutMs: PRINT_STATUS_TIMEOUT_MS,
+    });
   };
 
-  // What a row's batch skipped stays in sight until the popup is closed.
+  // What a row's batch skipped stays in sight until the popup is closed:
+  // the labels the row's count left out, with the reason each was dropped
+  // with — never a later answer, so count and notice always agree.
   const noteSkipped = (
     key: string,
     targets: ShipmentSummary[],
-    snapshot: BatchSnapshot | undefined,
+    batch: string,
+    reasons: ReadonlyMap<string, string> | undefined,
     ids: string[],
   ) => {
-    const labels = skippedLabels(snapshot, ids, targets);
+    const labels = skippedLabels(reasons ?? new Map(), ids, targets);
     if (labels.length === 0) return;
     const label =
-      rowByKey.get(key)?.label || snapshot?.row_label || snapshot?.batch || key;
+      rowByKey.get(key)?.label ||
+      snapshotsRef.current[batch]?.row_label ||
+      batch ||
+      key;
     setSkipped((current) => ({
       ...current,
       [key]: {
@@ -548,7 +546,13 @@ export function PicklistDialog({
     // Only bought labels: one released as failed is never dropped from the
     // wait (it may print on its own), and its own Retry names it.
     const skippedNow = confirmation.skipped ?? [];
-    noteSkipped(key, targets, watch?.snapshot(), skippedNow);
+    noteSkipped(
+      key,
+      targets,
+      result.printBatch ?? "",
+      watch?.reasons(),
+      skippedNow,
+    );
     const failure = printVerdict(
       targets,
       failedIds,
@@ -913,7 +917,7 @@ export function PicklistDialog({
       unconfirmed: unconfirmedIds,
     }));
     const skippedNow = confirmation.skipped ?? [];
-    noteSkipped(key, targets, watch?.snapshot(), skippedNow);
+    noteSkipped(key, targets, batch, watch?.reasons(), skippedNow);
     const next = printFailure(
       targets,
       failure.retryIds,

@@ -1,3 +1,8 @@
+# Pick & Print: why a label was skipped, in the popup — 2026-12-01 (CU-1248uf4aup8)
+
+- After Print on a batched row (plain or pre-staged) the popup asks the batch's status while it waits for the printer (after each confirmation, else every 15 s, once more before a verdict): a label the ERP Skipped is no longer waited for or blamed on the printer. The row reads "48 labels printed" + "1 skipped" (amber), and a notice above the list ("1 label not printed — the ERP skipped it", "BAM-01: 48 printed, 1 skipped", "<order number> — <the ERP's note>") stays until the popup is closed. Purchases the row released as failed itself are not listed (its Retry names them). The note is shown as the ERP wrote it (English), not translated. Needs karrio_shipping's `note` in `print_batch_status` (same ClickUp task); against an older ERP nothing is called skipped and the popup behaves as before. No server or relay change, no new dependency. Release order: none required.
+- Not seen in a browser; the wait, the skip lookup and the list are covered in `packages/ui/tests/picklist.test.ts`. Diagram: the order-chain diagram names the status poll, not its fields or the popup's contents; nothing to update.
+
 # Pick & Print: no silent release of unbought labels — 2026-12-01 (CU-1248uf4atwx)
 
 30-11: a Stop after 49 of a 54-box stack left 5 labels never bought; the row's Print released them as failed and 48 labels came out with no warning.

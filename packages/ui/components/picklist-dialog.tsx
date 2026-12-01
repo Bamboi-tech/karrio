@@ -49,6 +49,12 @@ import {
 // of orders whose address was resolved get their own section, last. The run
 // logic (order, Stop, Retry, what a release skips) lives in ./picklist too.
 //
+// A label the ERP's print batch leaves out (an order refunded or cancelled
+// after its label was bought, a label printed before) is no silent printer:
+// after Print the row says "N skipped", and a notice above the list names
+// each such label by its order number with the ERP's own reason, until the
+// popup is closed — however the rest of the row went.
+//
 // The operator confirms every row (picked + labeled); the closing button
 // only unlocks when everything is confirmed.
 
@@ -65,6 +71,7 @@ import {
   isPollPaused,
   isPurchasing,
   labelCount,
+  mergeSkipped,
   orderKey,
   picklistRows,
   pollStall,
@@ -86,6 +93,8 @@ import {
   releaseFailedIds,
   resumePoll,
   rowPrintOrder,
+  skippedIds,
+  skippedLabels,
   stackKey,
   unboughtLabels,
   unqueueRows,
@@ -107,6 +116,7 @@ import {
   RecoveredPreload,
   RowState,
   ShipmentSummary,
+  SkippedLabel,
   SkuGroup,
   UnboughtLabels,
 } from "./picklist";
@@ -188,12 +198,15 @@ export function PicklistDialog({
   // ERP job, so the first confirmation lands only once the whole job printed.
   // alsoIds: released as failed, watched but never waited for (see
   // awaitPrintConfirmation) — only a pre-staged row's Print passes them.
+  // fetchSkipped: which of the watched shipments the row's ERP print batch
+  // skipped — no longer waited for, reported back in `skipped`.
   onAwaitPrinted: (
     ids: string[],
     onProgress?: (printed: string[]) => void,
     signal?: AbortSignal,
     batched?: boolean,
     alsoIds?: string[],
+    fetchSkipped?: (wanted: string[]) => Promise<string[]>,
   ) => Promise<PrintConfirmation>;
   // Print again: asks the ERP to re-send a print batch's merged job. Rejects
   // with an Error carrying the ERP's own sentence (nothing to retry, the
@@ -268,6 +281,11 @@ export function PicklistDialog({
   const [printConfirm, setPrintConfirm] = React.useState<PrintConfirm | null>(
     null,
   );
+  // Per row, the labels its print batch left out and why (the ERP's note):
+  // listed until the popup is closed, whatever the row does next.
+  const [skipped, setSkipped] = React.useState<
+    Record<string, { label: string; labels: SkippedLabel[] }>
+  >({});
   // Any action on a row settles its open question.
   const dropConfirm = (key: string) =>
     setPrintConfirm((current) => (current?.key === key ? null : current));
@@ -312,6 +330,7 @@ export function PicklistDialog({
       setRunNote(null);
       setCloseIntent(null);
       setPrintConfirm(null);
+      setSkipped({});
       progressRef.current = {};
     }
   }, [open, shipments]);
@@ -445,12 +464,56 @@ export function PicklistDialog({
     unconfirmedIds: [],
   });
 
+  // A row printed as an ERP print batch asks, while it waits for the
+  // printer, which of its labels the batch skipped (one fresh status of that
+  // batch per ask, freshSnapshot); the last answer names them afterwards.
+  // Null without a batch or a status API: the wait is what it always was.
+  const skipWatch = (batch: string | null | undefined) => {
+    const fetchStatus = statusRef.current;
+    if (!batch || !fetchStatus) return null;
+    let last: BatchSnapshot | undefined;
+    return {
+      fetchSkipped: async (wanted: string[]) => {
+        const fresh = await freshSnapshot({
+          batch,
+          known: last,
+          fetchStatus,
+          timeoutMs: PRINT_STATUS_TIMEOUT_MS,
+        });
+        last = fresh ?? undefined;
+        return skippedIds(fresh).filter((id) => wanted.includes(id));
+      },
+      snapshot: () => last,
+    };
+  };
+
+  // What a row's batch skipped stays in sight until the popup is closed.
+  const noteSkipped = (
+    key: string,
+    targets: ShipmentSummary[],
+    snapshot: BatchSnapshot | undefined,
+    ids: string[],
+  ) => {
+    const labels = skippedLabels(snapshot, ids, targets);
+    if (labels.length === 0) return;
+    const label =
+      rowByKey.get(key)?.label || snapshot?.row_label || snapshot?.batch || key;
+    setSkipped((current) => ({
+      ...current,
+      [key]: {
+        label,
+        labels: mergeSkipped(current[key]?.labels ?? [], labels),
+      },
+    }));
+  };
+
   // From a finished purchase to the printer's verdict: wait for the bought
   // labels to be confirmed, then green, or red with what still needs doing.
   // watchFailed (a released pre-staged row): the purchases released as
   // failed are watched too — one whose label prints after all is no
   // failure, and gets no Retry (printVerdict) — without ever holding the
-  // row up past a short grace.
+  // row up past a short grace. A label the row's batch skipped (skipWatch)
+  // is not waited for: the row counts it apart and the notice names it.
   const settle = async (
     key: string,
     targets: ShipmentSummary[],
@@ -472,12 +535,23 @@ export function PicklistDialog({
         ...progressLabels(targets, result.purchased, printed),
       });
     progress([]);
+    const watch = skipWatch(result.printBatch);
     const confirmation = await onAwaitPrinted(
       result.purchased,
       progress,
       abortRef.current?.signal,
       Boolean(result.printBatch),
       watchFailed ? failedIds : undefined,
+      watch?.fetchSkipped,
+    );
+    // Not the purchases this row released as failed itself: its own Retry
+    // (or the question before Print) names those already.
+    const skippedNow = confirmation.skipped ?? [];
+    noteSkipped(
+      key,
+      targets,
+      watch?.snapshot(),
+      skippedNow.filter((id) => !failedIds.includes(id)),
     );
     const failure = printVerdict(
       targets,
@@ -489,7 +563,10 @@ export function PicklistDialog({
       setRow(key, { phase: "failed", ...failure });
       return;
     }
-    setRow(key, { phase: "printed", labels: labelCount(targets) });
+    setRow(key, {
+      phase: "printed",
+      labels: labelCount(targets.filter((t) => !skippedNow.includes(t.id))),
+    });
   };
 
   const buy = async (key: string, targets: ShipmentSummary[]) => {
@@ -827,23 +904,41 @@ export function PicklistDialog({
       return;
     }
     // Never leaves the row spinning: the popup stays locked while it does.
+    const watch = skipWatch(batch);
     const confirmation = await onAwaitPrinted(
       unconfirmedIds,
       progress,
       abortRef.current?.signal,
       true,
-    ).catch(() => ({ printed: [], unconfirmed: unconfirmedIds }));
+      undefined,
+      watch?.fetchSkipped,
+    ).catch((): PrintConfirmation => ({
+      printed: [],
+      unconfirmed: unconfirmedIds,
+    }));
+    const skippedNow = confirmation.skipped ?? [];
+    noteSkipped(key, targets, watch?.snapshot(), skippedNow);
     const next = printFailure(
       targets,
       failure.retryIds,
       confirmation.unconfirmed,
       batch,
     );
+    // Skipped now or at the row's first Print: neither came out.
+    const notPrinted = [
+      ...skippedNow,
+      ...(skipped[key]?.labels ?? []).map((label) => label.id),
+    ];
     setRow(
       key,
       next
         ? { phase: "failed", ...next }
-        : { phase: "printed", labels: labelCount(targets) },
+        : {
+            phase: "printed",
+            labels: labelCount(
+              targets.filter((t) => !notPrinted.includes(t.id)),
+            ),
+          },
     );
   };
 
@@ -900,6 +995,24 @@ export function PicklistDialog({
         check again
       </Button>
     );
+
+  // Labels (boxes) a row's batch skipped; the notice above the list names them.
+  const skippedCount = (labels: SkippedLabel[]) =>
+    labels.reduce((total, label) => total + label.labels, 0);
+  const skippedNote = (key: string) => {
+    const labels = skipped[key]?.labels ?? [];
+    if (labels.length === 0) return null;
+    return (
+      <span
+        className="text-xs font-medium text-amber-800 tabular-nums"
+        title={labels
+          .map((label) => `${label.orderLabel}: ${label.reason}`)
+          .join("\n")}
+      >
+        {skippedCount(labels)} skipped
+      </span>
+    );
+  };
 
   // One cell tells the row's whole story: grey button (nothing happened),
   // spinner (picking / buying / waiting for the printer, with its count so
@@ -1009,13 +1122,23 @@ export function PicklistDialog({
             printer… {state.confirmedLabels}/{state.labels}
           </span>
         );
-      case "printed":
-        return (
+      case "printed": {
+        const printed = (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
             <CheckCircle2 className="h-3.5 w-3.5" />
             {state.labels} label{state.labels === 1 ? "" : "s"} printed
           </span>
         );
+        const note = skippedNote(key);
+        return note ? (
+          <span className="inline-flex items-center gap-2">
+            {printed}
+            {note}
+          </span>
+        ) : (
+          printed
+        );
+      }
       case "failed":
         return (
           <span className="inline-flex items-center gap-2">
@@ -1030,6 +1153,7 @@ export function PicklistDialog({
             >
               <XCircle className="h-3.5 w-3.5" /> Failed
             </span>
+            {skippedNote(key)}
             {onRetryPrintBatch && canPrintAgain(state) && (
               <Button
                 variant="outline"
@@ -1168,7 +1292,12 @@ export function PicklistDialog({
 
   const rowTone = (key: string, isTicked: boolean) => {
     const state = rows[key] || { phase: "idle" };
-    if (state.phase === "printed") return "bg-emerald-50/50";
+    if (state.phase === "printed") {
+      // Labels of it the ERP left out: amber, not the all-clear green.
+      return skipped[key]?.labels.length
+        ? "bg-amber-50/60"
+        : "bg-emerald-50/50";
+    }
     if (state.phase === "failed") return "bg-red-50/50";
     if (state.phase === "ready") {
       // Labels nobody bought: amber, not the calm blue of a full stack.
@@ -1297,6 +1426,11 @@ export function PicklistDialog({
     snapshots[name] ? [snapshots[name]] : [],
   );
   const queueLabels = labelCount(queue.flatMap((row) => row.targets));
+  const skippedRows = Object.entries(skipped);
+  const skippedTotal = skippedRows.reduce(
+    (total, [, entry]) => total + skippedCount(entry.labels),
+    0,
+  );
 
   return (
     <Dialog
@@ -1353,6 +1487,44 @@ export function PicklistDialog({
             {runNote && (
               <span className="basis-full text-xs text-amber-800">{runNote}</span>
             )}
+          </div>
+        )}
+
+        {/* Labels the ERP left out of a printed row, with its own reason:
+            stays until the popup is closed, also when the rest printed. */}
+        {skippedRows.length > 0 && (
+          <div
+            role="alert"
+            aria-labelledby="picklist-skipped-title"
+            className="space-y-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+          >
+            <p id="picklist-skipped-title" className="text-sm font-medium">
+              {skippedTotal} label{skippedTotal === 1 ? "" : "s"} not printed —
+              the ERP skipped {skippedTotal === 1 ? "it" : "them"}
+            </p>
+            {skippedRows.map(([key, entry]) => {
+              const state = rows[key];
+              return (
+                <div key={key} className="space-y-0.5">
+                  <p className="font-medium tabular-nums">
+                    {entry.label}:{" "}
+                    {state?.phase === "printed" && `${state.labels} printed, `}
+                    {skippedCount(entry.labels)} skipped
+                  </p>
+                  <ul className="space-y-0.5">
+                    {entry.labels.map((label) => (
+                      <li key={label.id} className="break-words">
+                        <span className="font-medium tabular-nums">
+                          {label.orderLabel}
+                        </span>
+                        {label.labels > 1 && ` (${label.labels} labels)`} —{" "}
+                        {label.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })}
           </div>
         )}
 

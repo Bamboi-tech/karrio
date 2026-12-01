@@ -427,6 +427,10 @@ export type PrintBatchDetail = {
     karrio_shipment_id: string;
     state: string;
     label_attached: boolean;
+    // The item's note in the ERP's own words: for a Skipped one why it did
+    // not print and what is left to do ("" when none). Absent from an ERP
+    // that predates it.
+    note?: string;
   }>;
   error?: string | null;
 };

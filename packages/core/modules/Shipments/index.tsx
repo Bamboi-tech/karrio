@@ -1559,6 +1559,7 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
     signal?: AbortSignal,
     batched?: boolean,
     alsoIds?: string[],
+    fetchSkipped?: (wanted: string[]) => Promise<string[]>,
   ): Promise<PrintConfirmation> =>
     awaitPrintConfirmation({
       ids,
@@ -1566,6 +1567,9 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
       ...(alsoIds?.length
         ? { alsoIds, graceMs: PRINT_CONFIRM_GRACE_MS }
         : {}),
+      // Only a row printed as an ERP print batch: what the batch skipped
+      // (an order refunded since its label was bought) is not waited for.
+      ...(fetchSkipped ? { fetchSkipped } : {}),
       fetchPrinted,
       idleTimeoutMs: batched
         ? PRINT_CONFIRM_IDLE_MS_BATCH

@@ -1,3 +1,14 @@
+# Pick & Print: no silent release of unbought labels — 2026-12-01 (CU-1248uf4atwx)
+
+30-11: a Stop after 49 of a 54-box stack left 5 labels never bought; the row's Print released them as failed and 48 labels came out with no warning.
+
+- A ready row's Print now asks first when labels of it were never bought or failed (after a fresh batch status, so a label the ERP holds after all counts as bought): the order numbers, why (never bought / purchase failed), and "Buy them first" (the row's Retry into the same batch), "Print without these N" or Cancel. A batch found again after a reload asks too, without the Retry.
+- The row says so until then: "N not bought" in amber, the row tinted amber; a batch found again shows "N without a label".
+- Failed and never-attempted purchases stay apart per row; a purchase that failed once stays failed when a stopped Retry never reaches it again.
+- The release sends `not_attempted_ids` next to `failed_ids`, which keeps them too (pre-staged rows only; a plain Print's release is byte for byte the old body). The relay (`ERPPrintBatchRelease`, `run_erp_print_batch_release`) forwards it only when sent.
+- Release order: none required. Frappe passes a whitelisted method only the arguments it declares, so an ERP without karrio_shipping's `not_attempted_ids` ignores the key and still skips them through `failed_ids`. The split only shows in the ERP once karrio_shipping (same ClickUp task) is live.
+- Diagram status: **diagram nog bijwerken: Pick & Print**.
+
 # Pick & Print: pre-staged labels — 2026-11-26 (CU-1248uf49kw6)
 
 "Labels klaarzetten": the Pick & Print popup can buy every row up front into pre-staged ERP print batches that print nothing yet; each row's own Print then only releases its batch, so the stack's labels come out in seconds. The ERP side (karrio_shipping, same ClickUp task) owns the batches and the safety net.

@@ -452,6 +452,26 @@ export const printBatchOpenBody = ({
     ? { shipment_ids, prestaged: true, row_label: row_label ?? null }
     : { shipment_ids };
 
+// The release's request: failed_ids — every shipment the ERP must stop
+// waiting for, as always — and, for a pre-staged row only,
+// not_attempted_ids: those of them no purchase was ever tried for (a Stop, a
+// popup that went away). They stay in failed_ids too, so an ERP that does
+// not know the key releases exactly as before.
+export type PrintBatchReleaseRequest = {
+  failed_ids: string[];
+  not_attempted_ids?: string[];
+};
+
+// Without not_attempted_ids the body is exactly the one the dashboard always
+// sent: a plain Print's release sees nothing new.
+export const printBatchReleaseBody = ({
+  failed_ids,
+  not_attempted_ids,
+}: PrintBatchReleaseRequest) =>
+  not_attempted_ids === undefined
+    ? { failed_ids }
+    : { failed_ids, not_attempted_ids };
+
 export function useERPPrintBatches() {
   const karrio = useKarrio();
 
@@ -469,12 +489,12 @@ export function useERPPrintBatches() {
   // their labels. Idempotent, so callers may simply send it again. Release
   // even when every purchase failed: that is what closes the batch in the ERP.
   const releasePrintBatch = useMutation(
-    ({ batch, failed_ids }: { batch: string; failed_ids: string[] }) =>
+    ({ batch, ...request }: { batch: string } & PrintBatchReleaseRequest) =>
       handleFailure(
         karrio.axios
           .post<PrintBatchStatus>(
             `/v1/erp/print-batches/${encodeURIComponent(batch)}/release`,
-            { failed_ids },
+            printBatchReleaseBody(request),
           )
           .then(({ data }) => data),
       ),

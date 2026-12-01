@@ -710,21 +710,35 @@ def run_erp_print_batch_open(
     return message if isinstance(message, dict) else {}
 
 
-def run_erp_print_batch_release(name, failed_ids) -> dict:
+def run_erp_print_batch_release(name, failed_ids, not_attempted_ids=None) -> dict:
     """Release a held batch: the ERP merges what was bought and prints it.
 
     ``failed_ids`` are the shipments whose purchase failed — the ERP stops
     waiting for their labels. Idempotent on the ERP side, so a caller that
     lost the answer (timeout) may simply send it again.
+
+    ``not_attempted_ids`` (a pre-staged row's Print) names those of
+    ``failed_ids`` no purchase was ever tried for — a Stop, a popup that went
+    away. It travels only when given, so a plain release stays the exact
+    payload it always was; an ERP that predates it drops the key (Frappe
+    passes a whitelisted method only the arguments it declares) and still
+    stops waiting for them through ``failed_ids``.
     """
+    batch = _print_batch_name(name)
+    ids = validate_print_batch_ids(failed_ids, "failed_ids", allow_empty=True)
+    never = (
+        {}
+        if not_attempted_ids is None
+        else {
+            "not_attempted_ids": validate_print_batch_ids(
+                not_attempted_ids, "not_attempted_ids", allow_empty=True
+            )
+        }
+    )
+
     message = _post_erp_method(
         PRINT_BATCH_RELEASE_PATH,
-        {
-            "batch": _print_batch_name(name),
-            "failed_ids": validate_print_batch_ids(
-                failed_ids, "failed_ids", allow_empty=True
-            ),
-        },
+        {"batch": batch, "failed_ids": ids, **never},
         "print batch release",
     )
     return message if isinstance(message, dict) else {}

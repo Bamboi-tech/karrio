@@ -77,6 +77,7 @@ import {
   queueRows,
   readyIds,
   readyLabels,
+  readyPrint,
   readyRows,
   reconcileRow,
   recoveredFailure,
@@ -86,6 +87,7 @@ import {
   resumePoll,
   rowPrintOrder,
   stackKey,
+  unboughtLabels,
   unqueueRows,
   BatchSnapshot,
   BuyOptions,
@@ -106,6 +108,7 @@ import {
   RowState,
   ShipmentSummary,
   SkuGroup,
+  UnboughtLabels,
 } from "./picklist";
 
 export {
@@ -126,6 +129,37 @@ export {
 type StopFlag = { stopped: boolean };
 
 const recoveredKey = (batch: string) => `batch:${batch}`;
+
+// A ready row's Print held back because labels of it were never bought
+// (readyPrint): what is missing, and the row as it stood when Print was
+// pressed. allowRetry is off for a batch found again after a reload —
+// nothing on this list buys its shipments.
+type PrintConfirm = {
+  key: string;
+  label: string;
+  targets: ShipmentSummary[];
+  row: PrestagedRow;
+  missing: UnboughtLabels;
+  allowRetry: boolean;
+};
+
+// Why a row's labels are missing, in the operator's words. A batch found
+// again after a reload cannot tell a failed purchase from one never tried:
+// all the ERP knows is that it holds no label for them.
+const unboughtWhy = (missing: UnboughtLabels, recovered = false): string => {
+  const never = missing.notAttemptedIds.length;
+  const failed = missing.failedIds.length;
+  if (recovered) {
+    return `${never + failed} without a label in the batch`;
+  }
+  return [
+    never > 0 &&
+      `${never} never bought — the run stopped before ${never === 1 ? "it" : "them"}`,
+    failed > 0 && `${failed} purchase${failed === 1 ? "" : "s"} failed`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+};
 
 export function PicklistDialog({
   open,
@@ -178,11 +212,13 @@ export function PicklistDialog({
   // A ready row's Print: release its pre-staged batch. Resolves true once the
   // ERP took the release, false when it did not (the page said why, and the
   // row stays ready). fallback: what to tell the operator about the ERP's
-  // own safety net in that case.
+  // own safety net in that case. notAttemptedIds: those of failedIds no
+  // purchase was ever tried for (the release's not_attempted_ids).
   onReleasePrintBatch?: (
     batch: string,
     failedIds: string[],
     fallback: string,
+    notAttemptedIds?: string[],
   ) => Promise<boolean>;
   // The ERP's print_batch_status: named batches, or null for the recent
   // pre-staged ones (how the popup finds them again after a reload).
@@ -227,6 +263,14 @@ export function PicklistDialog({
   const [closeIntent, setCloseIntent] = React.useState<
     "close" | "confirm-all" | null
   >(null);
+  // A ready row's Print that would leave labels unbought waits here for the
+  // operator's choice: buy them first, or print without them on purpose.
+  const [printConfirm, setPrintConfirm] = React.useState<PrintConfirm | null>(
+    null,
+  );
+  // Any action on a row settles its open question.
+  const dropConfirm = (key: string) =>
+    setPrintConfirm((current) => (current?.key === key ? null : current));
   // Two different locks. Purchases are strictly sequential (Monta's
   // verification window, the ERP's row locks), so ONE row buying blocks
   // every other Print — and so does one recording its picks, the first half
@@ -267,6 +311,7 @@ export function PicklistDialog({
       setStatusUnknown([]);
       setRunNote(null);
       setCloseIntent(null);
+      setPrintConfirm(null);
       progressRef.current = {};
     }
   }, [open, shipments]);
@@ -369,6 +414,9 @@ export function PicklistDialog({
 
   const rowKeys = displayRows.map((row) => row.key);
   const rowByKey = new Map(displayRows.map((row) => [row.key, row]));
+  const orderLabels = new Map(
+    displayRows.flatMap((row) => row.targets).map((t) => [t.id, t.orderLabel]),
+  );
   const allConfirmed =
     rowKeys.length > 0 && rowKeys.every((key) => ticked.includes(key));
   const totalLabels = labelCount(displayRows.flatMap((row) => row.targets));
@@ -376,6 +424,11 @@ export function PicklistDialog({
 
   const setRow = (key: string, state: RowState) =>
     setRows((current) => ({ ...current, [key]: state }));
+  // Back to no state of its own: a batch found again shows the ERP's view.
+  const clearRow = (key: string) =>
+    setRows((current) =>
+      Object.fromEntries(Object.entries(current).filter(([name]) => name !== key)),
+    );
 
   const toggle = (key: string, checked: boolean) =>
     setTicked((current) =>
@@ -440,6 +493,7 @@ export function PicklistDialog({
   };
 
   const buy = async (key: string, targets: ShipmentSummary[]) => {
+    dropConfirm(key);
     setRow(key, { phase: "buying" });
     try {
       const result = await onBuyShipments(
@@ -511,6 +565,7 @@ export function PicklistDialog({
           outcome.batch,
           outcome.failedIds,
           "It holds no labels; the ERP closes it by itself later.",
+          outcome.notAttempted,
         ).catch(() => false);
         setRow(key, { phase: "idle" });
         if (outcome.uncertain.length > 0) {
@@ -630,12 +685,23 @@ export function PicklistDialog({
   // failed. What is released as failed is still watched (settle's
   // watchFailed). A release the ERP did not take leaves the row ready, Print
   // still there.
+  //
+  // A row with labels nobody bought is not released silently (readyPrint):
+  // Print stops at a question — buy them first, or print without them
+  // (leaveOut). The release then names the ones never tried apart
+  // (not_attempted_ids), next to failed_ids as always.
   const printReady = async (
     key: string,
     targets: ShipmentSummary[],
     state: PrestagedRow,
+    {
+      allowRetry = true,
+      leaveOut = false,
+    }: { allowRetry?: boolean; leaveOut?: boolean } = {},
   ) => {
     if (!onReleasePrintBatch) return;
+    const before = rows[key];
+    dropConfirm(key);
     resume(state.batch);
     // The spinner at once: the row is taken while its status is read.
     setRow(key, {
@@ -643,8 +709,23 @@ export function PicklistDialog({
       ...progressLabels(targets, state.bought, []),
     });
     const latest = await latestSnapshot(state.batch);
-    const row = reconcileRow(state, latest);
-    const failedIds = releaseFailedIds(row);
+    const decision = readyPrint(state, latest, targets, { leaveOut });
+    if (decision.kind === "confirm") {
+      // The row as it was (a batch found again keeps the ERP's view), with
+      // the question underneath.
+      if (before) setRow(key, { phase: "ready", ...decision.row });
+      else clearRow(key);
+      setPrintConfirm({
+        key,
+        label: rowByKey.get(key)?.label || latest?.row_label || state.batch,
+        targets,
+        row: decision.row,
+        missing: decision.missing,
+        allowRetry,
+      });
+      return;
+    }
+    const { row, failedIds, notAttemptedIds } = decision;
     const when = autoPrintWhen(latest?.auto_release_at, Date.now());
     setRow(key, {
       phase: "confirming",
@@ -656,6 +737,7 @@ export function PicklistDialog({
       when
         ? `Its labels print automatically ${when}.`
         : "Its labels print automatically once the ERP releases the batch.",
+      notAttemptedIds,
     ).catch(() => false);
     if (!released) {
       setRow(key, { phase: "ready", ...row });
@@ -685,6 +767,7 @@ export function PicklistDialog({
   ) => {
     const row = rowByKey.get(key);
     if (!row || purchasing) return;
+    dropConfirm(key);
     const flag: StopFlag = { stopped: false };
     retryStops.current.add(flag);
     resume(state.batch);
@@ -868,20 +951,27 @@ export function PicklistDialog({
           current.bought,
           readyIds(latest, current.bought),
         );
-        const missing = releaseFailedIds(current);
-        const missingLabels = labelCount(
-          targets.filter((target) => missing.includes(target.id)),
-        );
+        // Persistent, not a toast: labels of this row nobody bought stay
+        // in sight until they are bought or printed without on purpose.
+        const missing = unboughtLabels(current, targets);
         const unknown = statusUnknown.includes(state.batch);
         return (
           <span className="inline-flex items-center gap-2">
+            {missing && (
+              <span
+                className="text-xs font-medium text-amber-800 tabular-nums"
+                title={`${unboughtWhy(missing, !allowRetry)}: ${missing.orders.join(", ")}`}
+              >
+                {missing.labels} not bought
+              </span>
+            )}
             <span
               className="inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700"
               title="Bought and held in the ERP — nothing printed yet"
             >
               <Layers className="h-3.5 w-3.5" /> Ready
             </span>
-            {allowRetry && missing.length > 0 && (
+            {allowRetry && missing && (
               <Button
                 variant="outline"
                 size="sm"
@@ -890,7 +980,7 @@ export function PicklistDialog({
                 title="Buy the missing labels into the same held batch"
                 onClick={() => retryReady(key, targets, state)}
               >
-                <RotateCcw className="h-3 w-3 mr-1" /> Retry {missingLabels}
+                <RotateCcw className="h-3 w-3 mr-1" /> Retry {missing.labels}
               </Button>
             )}
             <Button
@@ -898,7 +988,7 @@ export function PicklistDialog({
               size="sm"
               className="h-7 px-2.5 text-xs tabular-nums"
               title={`${count.attachedLabels ?? "?"} of ${count.labels} label(s) attached in the ERP — Print sends the stack to the printer`}
-              onClick={() => printReady(key, targets, state)}
+              onClick={() => printReady(key, targets, state, { allowRetry })}
             >
               <Printer className="h-3.5 w-3.5 mr-1.5" />
               Print {count.attachedLabels ?? "?"}/{count.labels}
@@ -989,7 +1079,12 @@ export function PicklistDialog({
   // progress once printing from here, or where the ERP says it is.
   const recoveredCell = (snapshot: BatchSnapshot) => {
     const key = recoveredKey(snapshot.batch);
-    const targets = recoveredTargets(snapshot);
+    // Named by their order number when they are on this list too (the
+    // question before Print lists them); otherwise by their id.
+    const targets = recoveredTargets(snapshot).map((target) => ({
+      ...target,
+      orderLabel: orderLabels.get(target.id) ?? target.orderLabel,
+    }));
     if (rows[key]) return statusCell(key, targets, false);
     if (snapshot.status === "Open") {
       const { bought, failedIds } = recoveredRelease(snapshot);
@@ -998,6 +1093,11 @@ export function PicklistDialog({
       return (
         <span className="inline-flex items-center gap-2">
           {pausedNote(snapshot.batch)}
+          {counts.total > counts.attached && (
+            <span className="text-xs font-medium text-amber-800 tabular-nums">
+              {counts.total - counts.attached} without a label
+            </span>
+          )}
           {when && (
             <span className="text-xs text-muted-foreground">
               prints automatically {when}
@@ -1009,12 +1109,12 @@ export function PicklistDialog({
             className="h-7 px-2.5 text-xs tabular-nums"
             title="Send this row's held labels to the printer"
             onClick={() =>
-              printReady(key, targets, {
-                batch: snapshot.batch,
-                bought,
-                failedIds,
-                notAttempted: [],
-              })
+              printReady(
+                key,
+                targets,
+                { batch: snapshot.batch, bought, failedIds, notAttempted: [] },
+                { allowRetry: false },
+              )
             }
           >
             <Printer className="h-3.5 w-3.5 mr-1.5" />
@@ -1067,10 +1167,16 @@ export function PicklistDialog({
   };
 
   const rowTone = (key: string, isTicked: boolean) => {
-    const phase = (rows[key] || { phase: "idle" }).phase;
-    if (phase === "printed") return "bg-emerald-50/50";
-    if (phase === "failed") return "bg-red-50/50";
-    if (phase === "ready") return "bg-sky-50/40";
+    const state = rows[key] || { phase: "idle" };
+    if (state.phase === "printed") return "bg-emerald-50/50";
+    if (state.phase === "failed") return "bg-red-50/50";
+    if (state.phase === "ready") {
+      // Labels nobody bought: amber, not the calm blue of a full stack.
+      const current = reconcileRow(state, snapshots[state.batch]);
+      return releaseFailedIds(current).length > 0
+        ? "bg-amber-50/60"
+        : "bg-sky-50/40";
+    }
     return isTicked ? "bg-muted/40" : "";
   };
 
@@ -1331,6 +1437,76 @@ export function PicklistDialog({
                 </tbody>
               </table>
             )}
+          </div>
+        )}
+
+        {printConfirm && (
+          <div
+            role="alertdialog"
+            aria-labelledby="picklist-unbought-title"
+            className="space-y-1.5 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900"
+          >
+            <p id="picklist-unbought-title" className="text-sm font-medium">
+              {printConfirm.label}: {printConfirm.missing.labels} label
+              {printConfirm.missing.labels === 1 ? "" : "s"} not bought
+            </p>
+            <p>
+              {unboughtWhy(printConfirm.missing, !printConfirm.allowRetry)}.
+              Printed now, {printConfirm.missing.orders.length === 1
+                ? "this order gets"
+                : "these orders get"}{" "}
+              no label from this row:
+            </p>
+            <p className="break-words font-medium tabular-nums">
+              {printConfirm.missing.orders.join(", ")}
+            </p>
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <Button
+                variant="outline"
+                size="sm"
+                autoFocus={!printConfirm.allowRetry}
+                onClick={() => setPrintConfirm(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  printReady(
+                    printConfirm.key,
+                    printConfirm.targets,
+                    printConfirm.row,
+                    { allowRetry: printConfirm.allowRetry, leaveOut: true },
+                  )
+                }
+              >
+                <Printer className="h-3.5 w-3.5 mr-1.5" />
+                Print without these {printConfirm.missing.labels}
+              </Button>
+              {printConfirm.allowRetry && (
+                <Button
+                  size="sm"
+                  autoFocus
+                  disabled={purchasing}
+                  title={
+                    purchasing
+                      ? "Another row is being bought — wait for it, then buy these"
+                      : "Buy the missing labels into the same held batch; press Print again once they are in"
+                  }
+                  onClick={() =>
+                    retryReady(
+                      printConfirm.key,
+                      printConfirm.targets,
+                      printConfirm.row,
+                    )
+                  }
+                >
+                  <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
+                  Buy them first
+                </Button>
+              )}
+            </div>
           </div>
         )}
 

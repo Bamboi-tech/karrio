@@ -654,16 +654,29 @@ export const readyRows = (states: Record<string, RowState>): PrestagedRow[] =>
       : [],
   );
 
+// A Retry's result over the row it retried (previous). A purchase that
+// failed before and that a Stop kept the Retry from reaching again stays a
+// failed one: it was tried, and may have gone through at the carrier — it
+// is never "not attempted" (see releaseNotAttemptedIds).
 export const prestagedRow = (
   batch: string,
   result: { purchased: string[]; failedIds: string[]; notAttempted?: string[] },
   previous?: PrestagedRow,
-): PrestagedRow => ({
-  batch,
-  bought: Array.from(new Set([...(previous?.bought ?? []), ...result.purchased])),
-  failedIds: result.failedIds,
-  notAttempted: result.notAttempted ?? [],
-});
+): PrestagedRow => {
+  const notAttempted = result.notAttempted ?? [];
+  const triedBefore = previous?.failedIds ?? [];
+  return {
+    batch,
+    bought: Array.from(new Set([...(previous?.bought ?? []), ...result.purchased])),
+    failedIds: Array.from(
+      new Set([
+        ...result.failedIds,
+        ...triedBefore.filter((id) => notAttempted.includes(id)),
+      ]),
+    ),
+    notAttempted: notAttempted.filter((id) => !triedBefore.includes(id)),
+  };
+};
 
 // Whether the ERP's answer to a pre-staged open means pre-staging is not
 // available: its print batches are off (or the open failed), or it opened a
@@ -682,10 +695,12 @@ export const prestageUnavailable = (opened: {
 // - ready: the ERP holds the labels in a pre-staged batch;
 // - abandoned: a Stop left the pre-staged batch without a single label —
 //   release it over all its shipments as failed, so the ERP does not hold an
-//   empty batch for two hours, and the row goes back to grey. `uncertain`
-//   are the purchases of this run that failed in the browser: any of them
-//   may still have gone through at Karrio, and its label then prints by
-//   itself — the operator should hear so;
+//   empty batch for two hours, and the row goes back to grey. `notAttempted`
+//   are those of them no purchase was ever tried for (the release's
+//   not_attempted_ids). `uncertain` are the purchases of this run that
+//   failed in the browser: any of them may still have gone through at
+//   Karrio, and its label then prints by itself — the operator should hear
+//   so;
 // - stopped: Stop came before the batch was opened — nothing bought;
 // - unheld: the ERP holds none of the row's shipments; their labels printed
 //   on their purchase, the row settles like a plain Print and the run goes on;
@@ -694,7 +709,13 @@ export const prestageUnavailable = (opened: {
 //   the normal way.
 export type PrestageOutcome =
   | { kind: "ready"; row: PrestagedRow }
-  | { kind: "abandoned"; batch: string; failedIds: string[]; uncertain: string[] }
+  | {
+      kind: "abandoned";
+      batch: string;
+      failedIds: string[];
+      notAttempted: string[];
+      uncertain: string[];
+    }
   | { kind: "stopped" }
   | { kind: "unheld" }
   | { kind: "degraded" };
@@ -707,13 +728,15 @@ export function prestageOutcome(
   if (result.prestaged === true && result.printBatch) {
     const row = prestagedRow(result.printBatch, result, previous);
     if (row.bought.length === 0 && notAttempted.length > 0) {
+      const unbought = {
+        failedIds: [...(previous?.failedIds ?? []), ...row.failedIds],
+        notAttempted: [...(previous?.notAttempted ?? []), ...row.notAttempted],
+      };
       return {
         kind: "abandoned",
         batch: row.batch,
-        failedIds: releaseFailedIds({
-          failedIds: [...(previous?.failedIds ?? []), ...row.failedIds],
-          notAttempted: [...(previous?.notAttempted ?? []), ...notAttempted],
-        }),
+        failedIds: releaseFailedIds(unbought),
+        notAttempted: releaseNotAttemptedIds(unbought),
         uncertain: result.failedIds,
       };
     }
@@ -757,6 +780,50 @@ export function interruptedRow(
 export const releaseFailedIds = (
   row: Pick<PrestagedRow, "failedIds" | "notAttempted">,
 ): string[] => Array.from(new Set([...row.failedIds, ...row.notAttempted]));
+
+// The release's not_attempted_ids: those of releaseFailedIds no purchase was
+// ever tried for (a Stop, a popup that went away, a run that broke off before
+// them) — sure to have no label. A purchase that was tried and failed is
+// never in it, even when a later Stop kept a Retry from it: it may have gone
+// through at the carrier. They stay in failed_ids as well, so an ERP that
+// does not know the key still stops waiting for them.
+export const releaseNotAttemptedIds = (
+  row: Pick<PrestagedRow, "failedIds" | "notAttempted">,
+): string[] =>
+  Array.from(new Set(row.notAttempted)).filter(
+    (id) => !row.failedIds.includes(id),
+  );
+
+// What a pre-staged row's Print would leave without a label, and why:
+// failedIds were tried and failed, notAttemptedIds never tried. orders are
+// the operator's names for them (order numbers, in print order), labels the
+// boxes they stand for. Null when nothing is missing. Read it over a
+// reconciled row (reconcileRow): a purchase whose label the batch holds
+// after all is bought.
+export interface UnboughtLabels {
+  failedIds: string[];
+  notAttemptedIds: string[];
+  orders: string[];
+  labels: number;
+}
+
+export function unboughtLabels(
+  row: Pick<PrestagedRow, "failedIds" | "notAttempted">,
+  targets: ShipmentSummary[],
+): UnboughtLabels | null {
+  const ids = releaseFailedIds(row);
+  if (ids.length === 0) return null;
+  const onRow = rowPrintOrder(targets).filter((target) => ids.includes(target.id));
+  const elsewhere = ids.filter((id) => !onRow.some((target) => target.id === id));
+  const notAttemptedIds = releaseNotAttemptedIds(row);
+  return {
+    failedIds: ids.filter((id) => !notAttemptedIds.includes(id)),
+    notAttemptedIds,
+    orders: [...onRow.map((target) => target.orderLabel), ...elsewhere],
+    // A shipment that is not on the row is named by its id, one label.
+    labels: labelCount(onRow) + elsewhere.length,
+  };
+}
 
 // What a print_batch_status answer says about one batch, reduced to what
 // the popup reads.
@@ -848,6 +915,39 @@ export function reconcileRow(
     ),
     failedIds: row.failedIds.filter((id) => !held(id)),
     notAttempted: row.notAttempted.filter((id) => !held(id)),
+  };
+}
+
+// A ready row's Print, decided over the batch's latest snapshot. A row with
+// labels nobody bought is never released silently (30-11: a Stop left five
+// labels of a 54-box stack unbought, Print released them as failed, and the
+// warehouse found out at packing): it asks first — confirm — and the
+// operator either buys them (the row's Retry) or leaves them out on purpose
+// (leaveOut). release carries what the ERP is told: failed_ids (everything
+// it must stop waiting for, as always) and not_attempted_ids apart.
+export type ReadyPrint =
+  | { kind: "confirm"; row: PrestagedRow; missing: UnboughtLabels }
+  | {
+      kind: "release";
+      row: PrestagedRow;
+      failedIds: string[];
+      notAttemptedIds: string[];
+    };
+
+export function readyPrint(
+  state: PrestagedRow,
+  snapshot: BatchSnapshot | null | undefined,
+  targets: ShipmentSummary[],
+  { leaveOut = false }: { leaveOut?: boolean } = {},
+): ReadyPrint {
+  const row = reconcileRow(state, snapshot);
+  const missing = unboughtLabels(row, targets);
+  if (missing && !leaveOut) return { kind: "confirm", row, missing };
+  return {
+    kind: "release",
+    row,
+    failedIds: releaseFailedIds(row),
+    notAttemptedIds: releaseNotAttemptedIds(row),
   };
 }
 

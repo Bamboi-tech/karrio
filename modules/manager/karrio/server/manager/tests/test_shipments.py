@@ -2502,6 +2502,30 @@ class TestERPPrintBatches(TestShipmentFixture):
         )
         run_release.assert_called_once_with("KPB-2026-00001", ["shp_failed"])
 
+    def test_release_forwards_the_purchases_never_attempted(self):
+        with patch(
+            "karrio.server.core.erp_gate.run_erp_print_batch_release"
+        ) as run_release:
+            run_release.return_value = {"batch": "KPB-2026-00001", "status": "Queued"}
+            response = self.client.post(
+                reverse(
+                    "karrio.server.manager:erp-print-batch-release",
+                    kwargs=dict(name="KPB-2026-00001"),
+                ),
+                data=dict(
+                    failed_ids=["shp_failed", "shp_never"],
+                    not_attempted_ids=["shp_never"],
+                ),
+                format="json",
+            )
+
+        self.assertResponseNoErrors(response)
+        run_release.assert_called_once_with(
+            "KPB-2026-00001",
+            ["shp_failed", "shp_never"],
+            not_attempted_ids=["shp_never"],
+        )
+
     def test_release_without_a_body_means_nothing_failed(self):
         with patch(
             "karrio.server.core.erp_gate.run_erp_print_batch_release"

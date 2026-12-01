@@ -884,6 +884,42 @@ class TestPrintBatchRelay(TestCase):
             kwargs["json"], {"batch": "KPB-2026-00001", "failed_ids": ["shp_c"]}
         )
 
+    def test_release_relays_the_purchases_never_attempted_apart(self):
+        # A pre-staged row's Print: the never-attempted ids ride along in
+        # failed_ids as always (an ERP that predates the key still stops
+        # waiting for them) and once more in their own list.
+        with mock.patch.object(
+            erp_gate.requests,
+            "post",
+            return_value=_response(payload={"message": {"status": "Queued"}}),
+        ) as post:
+            erp_gate.run_erp_print_batch_release(
+                "KPB-2026-00001",
+                ["shp_c", "shp_d"],
+                not_attempted_ids=["shp_d"],
+            )
+        self.assertEqual(
+            post.call_args[1]["json"],
+            {
+                "batch": "KPB-2026-00001",
+                "failed_ids": ["shp_c", "shp_d"],
+                "not_attempted_ids": ["shp_d"],
+            },
+        )
+
+    def test_malformed_not_attempted_ids_never_reach_erp(self):
+        for not_attempted_ids in ("shp_a", [""], ["shp_a", 5]):
+            with self.subTest(not_attempted_ids=not_attempted_ids):
+                with mock.patch.object(erp_gate.requests, "post") as post:
+                    with self.assertRaises(APIException) as caught:
+                        erp_gate.run_erp_print_batch_release(
+                            "KPB-2026-00001",
+                            ["shp_a"],
+                            not_attempted_ids=not_attempted_ids,
+                        )
+                post.assert_not_called()
+                self.assertEqual(caught.exception.status_code, 400)
+
     def test_release_without_failures_sends_an_empty_list(self):
         with mock.patch.object(
             erp_gate.requests,

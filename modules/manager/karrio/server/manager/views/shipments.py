@@ -425,6 +425,8 @@ class ERPPrintBatchRelease(APIView):
 
     ``failed_ids`` names the shipments whose purchase failed, so the ERP
     stops waiting for their labels. Idempotent — the dashboard retries it.
+    ``not_attempted_ids`` (pre-staged rows) names those of them no purchase
+    was ever tried for; it travels on only when the dashboard sent it.
     """
 
     throttle_scope = "carrier_request"
@@ -434,7 +436,10 @@ class ERPPrintBatchRelease(APIView):
         from karrio.server.core.erp_gate import run_erp_print_batch_release
 
         data = request.data if isinstance(request.data, dict) else {}
-        return Response(run_erp_print_batch_release(name, data.get("failed_ids", [])))
+        options = {key: data[key] for key in ("not_attempted_ids",) if key in data}
+        return Response(
+            run_erp_print_batch_release(name, data.get("failed_ids", []), **options)
+        )
 
 
 class ERPPrintBatchRetry(APIView):

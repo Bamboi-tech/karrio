@@ -5,7 +5,10 @@
 
 import { describe, expect, it } from "vitest";
 import { BAMBOI_FEATURE_DEFAULTS } from "@karrio/hooks/bamboi-features";
-import { printBatchOpenBody } from "@karrio/hooks/erp-actions";
+import {
+  printBatchOpenBody,
+  printBatchReleaseBody,
+} from "@karrio/hooks/erp-actions";
 
 describe("printBatchOpenBody", () => {
   it("is exactly the old body when the row is not pre-staged", () => {
@@ -33,6 +36,28 @@ describe("printBatchOpenBody", () => {
         row_label: "BAM-01",
       }),
     ).toEqual({ shipment_ids: ["shp_a"], prestaged: true, row_label: "BAM-01" });
+  });
+});
+
+describe("printBatchReleaseBody", () => {
+  it("is exactly the old body when not_attempted_ids is not given", () => {
+    expect(JSON.stringify(printBatchReleaseBody({ failed_ids: ["shp_c"] }))).toBe(
+      JSON.stringify({ failed_ids: ["shp_c"] }),
+    );
+  });
+
+  it("sends not_attempted_ids next to failed_ids, which keeps them too", () => {
+    // An ERP that does not know the key still stops waiting for them:
+    // failed_ids names them as before.
+    expect(
+      printBatchReleaseBody({
+        failed_ids: ["shp_b", "shp_c"],
+        not_attempted_ids: ["shp_c"],
+      }),
+    ).toEqual({ failed_ids: ["shp_b", "shp_c"], not_attempted_ids: ["shp_c"] });
+    expect(
+      printBatchReleaseBody({ failed_ids: [], not_attempted_ids: [] }),
+    ).toEqual({ failed_ids: [], not_attempted_ids: [] });
   });
 });
 

@@ -25,6 +25,7 @@ import {
   pollStall,
   PRESTAGE_POLL_MS,
   prestagedEarlier,
+  PrestagedRow,
   prestagedRow,
   prestageOutcome,
   prestageQueue,
@@ -36,17 +37,20 @@ import {
   queueRows,
   readyLabels,
   readyIds,
+  readyPrint,
   readyRows,
   reconcileRow,
   recoveredFailure,
   recoveredRelease,
   recoveredTargets,
   releaseFailedIds,
+  releaseNotAttemptedIds,
   resumePoll,
   retrying,
   rowPrintOrder,
   RowState,
   ShipmentSummary,
+  unboughtLabels,
   unqueueRows,
 } from "../components/picklist";
 
@@ -1080,6 +1084,8 @@ describe("prestageOutcome", () => {
       kind: "abandoned",
       batch: "KPB-1",
       failedIds: ["shp_1", "shp_2", "shp_3"],
+      // Of those, the ones no purchase was ever tried for.
+      notAttempted: ["shp_2", "shp_3"],
       // Failed in the browser: it may still have gone through at Karrio,
       // and then its label prints by itself — the operator hears so.
       uncertain: ["shp_1"],
@@ -1104,11 +1110,16 @@ describe("prestageOutcome", () => {
       kind: "abandoned",
       batch: "KPB-1",
       failedIds: ["shp_1", "shp_2"],
+      // shp_1 failed before the stopped Retry: attempted, so not in here.
+      notAttempted: ["shp_2"],
       uncertain: [],
     });
   });
 
   it("keeps a stopped batch that holds labels bought earlier", () => {
+    // shp_2 failed before; the stopped Retry never reached it again. It was
+    // attempted (and may have gone through at the carrier), so it stays a
+    // failed purchase — never one that was not attempted.
     expect(
       prestageOutcome(
         {
@@ -1117,17 +1128,22 @@ describe("prestageOutcome", () => {
           failedIds: [],
           printBatch: "KPB-1",
           prestaged: true,
-          notAttempted: ["shp_2"],
+          notAttempted: ["shp_2", "shp_3"],
         },
-        { batch: "KPB-1", bought: ["shp_1"], failedIds: ["shp_2"], notAttempted: [] },
+        {
+          batch: "KPB-1",
+          bought: ["shp_1"],
+          failedIds: ["shp_2"],
+          notAttempted: ["shp_3"],
+        },
       ),
     ).toEqual({
       kind: "ready",
       row: {
         batch: "KPB-1",
         bought: ["shp_1"],
-        failedIds: [],
-        notAttempted: ["shp_2"],
+        failedIds: ["shp_2"],
+        notAttempted: ["shp_3"],
       },
     });
   });
@@ -1166,6 +1182,24 @@ describe("prestagedRow / interruptedRow", () => {
     summary("shp_2", "DHL", "#2"),
     summary("shp_3", "DHL", "#3"),
   ];
+
+  it("keeps a purchase that failed before as failed when a stopped Retry never reached it", () => {
+    // The Retry buys shp_2 (failed earlier) and shp_3 (never attempted); a
+    // Stop ends it before either. shp_2 was tried once and may have gone
+    // through at the carrier: it is not "not attempted" now.
+    expect(
+      prestagedRow(
+        "KPB-1",
+        { purchased: [], failedIds: [], notAttempted: ["shp_2", "shp_3"] },
+        { batch: "KPB-1", bought: ["shp_1"], failedIds: ["shp_2"], notAttempted: ["shp_3"] },
+      ),
+    ).toEqual({
+      batch: "KPB-1",
+      bought: ["shp_1"],
+      failedIds: ["shp_2"],
+      notAttempted: ["shp_3"],
+    });
+  });
 
   it("never lists a shipment as bought twice", () => {
     expect(
@@ -1245,6 +1279,140 @@ describe("releaseFailedIds", () => {
       }),
     ).toEqual(["shp_2", "shp_4", "shp_5"]);
     expect(releaseFailedIds({ failedIds: [], notAttempted: [] })).toEqual([]);
+  });
+});
+
+describe("releaseNotAttemptedIds", () => {
+  it("names only the purchases that were never tried", () => {
+    expect(
+      releaseNotAttemptedIds({
+        failedIds: ["shp_2"],
+        notAttempted: ["shp_4", "shp_5", "shp_4"],
+      }),
+    ).toEqual(["shp_4", "shp_5"]);
+  });
+
+  it("never names a purchase that was tried: it may have gone through at the carrier", () => {
+    expect(
+      releaseNotAttemptedIds({ failedIds: ["shp_2"], notAttempted: ["shp_2", "shp_3"] }),
+    ).toEqual(["shp_3"]);
+    expect(releaseNotAttemptedIds({ failedIds: [], notAttempted: [] })).toEqual([]);
+  });
+});
+
+describe("unboughtLabels", () => {
+  const targets = [
+    summary("shp_1", "DHL", "#1001"),
+    summary("shp_2", "DHL", "#1003", 2),
+    summary("shp_3", "DHL", "#1002"),
+    summary("shp_4", "DHL", "#1004"),
+  ];
+
+  it("is null when every label of the row was bought", () => {
+    expect(
+      unboughtLabels({ failedIds: [], notAttempted: [] }, targets),
+    ).toBeNull();
+  });
+
+  it("splits what a Stop never bought from what failed, named in print order", () => {
+    expect(
+      unboughtLabels({ failedIds: ["shp_4"], notAttempted: ["shp_2", "shp_3"] }, targets),
+    ).toEqual({
+      failedIds: ["shp_4"],
+      notAttemptedIds: ["shp_2", "shp_3"],
+      // Named in print order: numeric-aware by order number.
+      orders: ["#1002", "#1003", "#1004"],
+      // Labels, not orders: #1003 is two boxes.
+      labels: 4,
+    });
+  });
+
+  it("counts a shipment listed both ways as failed, once", () => {
+    expect(
+      unboughtLabels({ failedIds: ["shp_1"], notAttempted: ["shp_1"] }, targets),
+    ).toEqual({ failedIds: ["shp_1"], notAttemptedIds: [], orders: ["#1001"], labels: 1 });
+  });
+
+  it("names a shipment that is not on the row by its id, as one label", () => {
+    expect(
+      unboughtLabels({ failedIds: ["shp_9"], notAttempted: [] }, targets),
+    ).toEqual({ failedIds: ["shp_9"], notAttemptedIds: [], orders: ["shp_9"], labels: 1 });
+  });
+});
+
+describe("readyPrint", () => {
+  // 30-11: a 54-order stack; a Stop after 49 purchases left 5 never bought.
+  // Print released them as failed and the row printed without a word.
+  const stack = Array.from({ length: 54 }, (_, index) =>
+    summary(`shp_${index + 1}`, "PostNL", `#${3000 + index + 1}`),
+  );
+  const ids = stack.map((target) => target.id);
+  const stopped: PrestagedRow = {
+    batch: "KPB-2026-03600",
+    bought: ids.slice(0, 49),
+    failedIds: [],
+    notAttempted: ids.slice(49),
+  };
+
+  it("asks first when the row has labels that were never bought", () => {
+    const decision = readyPrint(stopped, undefined, stack);
+
+    expect(decision.kind).toBe("confirm");
+    expect(decision.kind === "confirm" && decision.missing).toEqual({
+      failedIds: [],
+      notAttemptedIds: ids.slice(49),
+      orders: ["#3050", "#3051", "#3052", "#3053", "#3054"],
+      labels: 5,
+    });
+  });
+
+  it("asks first over a failed purchase too", () => {
+    expect(
+      readyPrint(
+        { batch: "KPB-1", bought: ["shp_1"], failedIds: ["shp_2"], notAttempted: [] },
+        undefined,
+        stack,
+      ).kind,
+    ).toBe("confirm");
+  });
+
+  it("releases at once when every label is bought, also one the batch holds after all", () => {
+    // shp_2 timed out in the browser but its label is in the batch: bought.
+    const decision = readyPrint(
+      { batch: "KPB-1", bought: ["shp_1"], failedIds: ["shp_2"], notAttempted: [] },
+      snapshot("KPB-1", "Open", [
+        ["shp_1", true],
+        ["shp_2", true],
+      ]),
+      stack,
+    );
+
+    expect(decision).toEqual({
+      kind: "release",
+      row: { batch: "KPB-1", bought: ["shp_1", "shp_2"], failedIds: [], notAttempted: [] },
+      failedIds: [],
+      notAttemptedIds: [],
+    });
+  });
+
+  it("leaving them out releases them as failed AND names the never-bought ones apart", () => {
+    // failed_ids keeps every one of them (an ERP that does not know
+    // not_attempted_ids still stops waiting); not_attempted_ids is the split.
+    const decision = readyPrint(
+      { ...stopped, failedIds: [ids[10]], bought: stopped.bought.filter((id) => id !== ids[10]) },
+      undefined,
+      stack,
+      { leaveOut: true },
+    );
+
+    expect(decision.kind).toBe("release");
+    expect(decision.kind === "release" && decision.failedIds).toEqual([
+      ids[10],
+      ...ids.slice(49),
+    ]);
+    expect(decision.kind === "release" && decision.notAttemptedIds).toEqual(
+      ids.slice(49),
+    );
   });
 });
 

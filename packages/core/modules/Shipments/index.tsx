@@ -1271,10 +1271,16 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
   // operator hears so instead of watching the printer stay silent. A
   // pre-staged batch waits far longer for that cron than a plain one, so its
   // caller says when (fallback). Resolves whether the ERP took the release.
+  //
+  // notAttemptedIds (pre-staged rows only): those of failedIds no purchase
+  // was ever tried for — sent apart as not_attempted_ids, and still in
+  // failed_ids, so an ERP that does not know the key releases as before.
+  // Without it the release is the exact call it always was.
   const releasePrintBatch = async (
     batch: string,
     failedIds: string[],
     fallback = "The labels start printing automatically within 20 minutes.",
+    notAttemptedIds?: string[],
   ): Promise<boolean> => {
     try {
       await retrying(
@@ -1282,6 +1288,7 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
           printBatches.releasePrintBatch.mutateAsync({
             batch,
             failed_ids: failedIds,
+            not_attempted_ids: notAttemptedIds,
           }),
         {
           retries: PRINT_BATCH_RELEASE_RETRIES,
@@ -1474,7 +1481,12 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
     // batch in the ERP. A pre-staged batch stays held for the row's Print;
     // anything else is released here, Stop's leftovers included.
     if (printBatch && !prestaged) {
-      await releasePrintBatch(printBatch, [...failedIds, ...notAttempted]);
+      await releasePrintBatch(
+        printBatch,
+        [...failedIds, ...notAttempted],
+        undefined,
+        prestage ? notAttempted : undefined,
+      );
     }
 
     setBulkAction(null);

@@ -146,6 +146,9 @@ export interface BuyOptions {
 export interface PrintConfirmation {
   printed: string[];
   unconfirmed: string[];
+  // Only when the wait was given fetchSkipped (see awaitPrintConfirmation):
+  // the labels the ERP's print batch skipped, no longer waited for.
+  skipped?: string[];
 }
 
 const metadataOf = (shipment: PicklistShipmentLike): Record<string, unknown> =>
@@ -486,11 +489,28 @@ export async function retrying<T>(
 // idle window (and hard stop), ending as soon as all of them printed: a
 // one-order row whose purchase went through after all must not turn red
 // with a Retry while its paper is on its way.
+//
+// fetchSkipped (a row printed as an ERP print batch): the subset of `wanted`
+// — always some of `ids`, the bought labels — whose label the ERP says will
+// not come out at all (skipWatcher): an order refunded or cancelled since its
+// label was bought (30-11). They are not waited for: they come back in
+// `skipped`, never in `unconfirmed`, and the row does not blame a silent
+// printer for them. `alsoIds` are never asked about: one released as failed
+// may print on its own after all, and must count as printed when it does.
+// The job decides what it skips before it prints anything, so the batch is
+// asked at the first confirmation, then at most every skipCheckMs, and once
+// more right before a verdict would call labels unconfirmed — never after.
+// A failed ask is asked again later. Without it the answer is exactly the
+// one it always was.
+export const SKIP_CHECK_MS = 15_000;
+
 export async function awaitPrintConfirmation({
   ids,
   alsoIds = [],
   graceMs = 0,
   fetchPrinted,
+  fetchSkipped,
+  skipCheckMs = SKIP_CHECK_MS,
   idleTimeoutMs,
   maxWaitMs,
   pollMs,
@@ -506,6 +526,8 @@ export async function awaitPrintConfirmation({
   // transient read failure keeps the poll going — the verdict is the
   // printer's, not the network's.
   fetchPrinted: (wanted: string[]) => Promise<string[]>;
+  fetchSkipped?: (wanted: string[]) => Promise<string[]>;
+  skipCheckMs?: number;
   idleTimeoutMs: number;
   maxWaitMs: number;
   pollMs: number;
@@ -522,16 +544,31 @@ export async function awaitPrintConfirmation({
   const pending = new Set(ids);
   const extra = new Set(alsoIds.filter((id) => !pending.has(id)));
   const printed: string[] = [];
+  const skipped: string[] = [];
   const hardStop = now() + maxWaitMs;
   let deadline = now() + idleTimeoutMs;
   // Set when the last of `ids` is confirmed: how long `extra` still gets.
   let graceEnd: number | null = null;
-  while ((pending.size > 0 || extra.size > 0) && !signal?.aborted) {
+  const started = now();
+  let lastSkipCheck: number | null = null;
+  const watched = () => [...Array.from(pending), ...Array.from(extra)];
+  const checkSkipped = async () => {
+    if (!fetchSkipped || pending.size === 0) return;
+    lastSkipCheck = now();
     try {
-      const confirmed = await fetchPrinted([
-        ...Array.from(pending),
-        ...Array.from(extra),
-      ]);
+      const gone = (await fetchSkipped(Array.from(pending))).filter((id) =>
+        pending.has(id),
+      );
+      gone.forEach((id) => pending.delete(id));
+      skipped.push(...gone);
+    } catch {
+      // Asked again on the next occasion.
+    }
+  };
+  while ((pending.size > 0 || extra.size > 0) && !signal?.aborted) {
+    let confirmedNew = false;
+    try {
+      const confirmed = await fetchPrinted(watched());
       const fresh = confirmed.filter((id) => pending.has(id) || extra.has(id));
       if (fresh.length > 0) {
         fresh.forEach((id) => {
@@ -539,6 +576,7 @@ export async function awaitPrintConfirmation({
           extra.delete(id);
         });
         printed.push(...fresh);
+        confirmedNew = true;
         // Any label coming out is a sign of life from the printer.
         deadline = now() + idleTimeoutMs;
         // Inside the try on purpose: a listener that throws is swallowed
@@ -548,16 +586,31 @@ export async function awaitPrintConfirmation({
     } catch {
       // Keep polling until the (idle) deadline.
     }
+    const sinceSkipCheck = now() - (lastSkipCheck ?? started);
+    const askNow =
+      (confirmedNew && lastSkipCheck === null) || sinceSkipCheck >= skipCheckMs;
+    if (askNow) await checkSkipped();
     const time = now();
     if (ids.length > 0 && pending.size === 0 && graceEnd === null) {
       graceEnd = time + graceMs;
     }
     if (pending.size === 0 && extra.size === 0) break;
-    if (time >= hardStop) break;
-    if (graceEnd !== null ? time >= graceEnd : time >= deadline) break;
+    const verdict =
+      time >= hardStop ||
+      (graceEnd !== null ? time >= graceEnd : time >= deadline);
+    if (verdict) {
+      // One last look before labels are called unconfirmed.
+      if (pending.size > 0 && !askNow && !signal?.aborted) {
+        await checkSkipped();
+      }
+      break;
+    }
     await sleep(pollMs);
   }
-  return { printed, unconfirmed: Array.from(pending) };
+  const unconfirmed = Array.from(pending);
+  return fetchSkipped
+    ? { printed, unconfirmed, skipped }
+    : { printed, unconfirmed };
 }
 
 // --------------------------------------------------------------------------
@@ -839,6 +892,15 @@ export interface BatchSnapshot {
     label_attached: boolean;
     // Waiting | Skipped | Printed | Late | Failed
     state?: string;
+    // The item's note in the ERP's own words — for a Skipped item why it
+    // did not print and what is left to do ("" when none). Absent from an
+    // ERP that predates it.
+    note?: string;
+    // A Skipped item whose label came out anyway or still will: printed
+    // before, or held by another unfinished batch ("Moved to ..."). Read by
+    // the ERP from the shipment and that batch, not from the note. Absent
+    // from an ERP that predates it.
+    printed_elsewhere?: boolean;
   }>;
 }
 
@@ -893,6 +955,84 @@ export const heldCounts = (
         total: heldItems(snapshot).length,
       }
     : { attached: snapshot.attached ?? 0, total: snapshot.total ?? 0 };
+
+// A label of a printed row the ERP's batch left out, and why: what the popup
+// lists after Print until it is closed (30-11: a refunded order's label was
+// left out of its stack and nobody saw why). orderLabel is the warehouse's
+// name for it, labels the boxes it stands for, reason the ERP's note as is.
+export interface SkippedLabel {
+  id: string;
+  orderLabel: string;
+  labels: number;
+  reason: string;
+}
+
+// For a Skipped item whose note is empty.
+export const SKIPPED_WITHOUT_REASON = "Not printed; the ERP gave no reason.";
+
+// The items the batch skipped whose label comes out nowhere, each with the
+// ERP's note as it wrote it — the ERP says so (printed_elsewhere false),
+// never the note's wording. One printed before or held by another batch is
+// not among them: the row keeps waiting for it and counts it printed when it
+// is. An ERP that does not say sends nothing here, and the popup is what it
+// was.
+export const skippedReasons = (
+  snapshot: BatchSnapshot | null | undefined,
+): Map<string, string> =>
+  new Map(
+    (snapshot?.items ?? [])
+      .filter(
+        (item) => item.state === SKIPPED && item.printed_elsewhere === false,
+      )
+      .map((item) => [
+        item.karrio_shipment_id,
+        (item.note ?? "").trim() || SKIPPED_WITHOUT_REASON,
+      ]),
+  );
+
+// Those of `ids` with a reason, named in print order (rowPrintOrder) — a
+// shipment that is not on the row by its id, as one label.
+export function skippedLabels(
+  skipped: ReadonlyMap<string, string>,
+  ids: string[],
+  targets: ShipmentSummary[],
+): SkippedLabel[] {
+  const reasons = new Map(
+    Array.from(skipped).filter(([id]) => ids.includes(id)),
+  );
+  const onRow = rowPrintOrder(targets).filter((target) =>
+    reasons.has(target.id),
+  );
+  const elsewhere = Array.from(reasons.keys()).filter(
+    (id) => !onRow.some((target) => target.id === id),
+  );
+  return [
+    ...onRow.map((target) => ({
+      id: target.id,
+      orderLabel: target.orderLabel,
+      labels: target.labels,
+      reason: reasons.get(target.id) ?? SKIPPED_WITHOUT_REASON,
+    })),
+    ...elsewhere.map((id) => ({
+      id,
+      orderLabel: id,
+      labels: 1,
+      reason: reasons.get(id) ?? SKIPPED_WITHOUT_REASON,
+    })),
+  ];
+}
+
+// A row's skipped labels over every Print of it: what was listed stays
+// listed (a later answer for the same label replaces it in place).
+export const mergeSkipped = (
+  previous: SkippedLabel[],
+  next: SkippedLabel[],
+): SkippedLabel[] => [
+  ...previous.map(
+    (label) => next.find((fresh) => fresh.id === label.id) ?? label,
+  ),
+  ...next.filter((fresh) => !previous.some((label) => label.id === fresh.id)),
+];
 
 // A ready row as the ERP's latest snapshot has it. A purchase the popup saw
 // fail — or never saw finish, the run having broken off — can still have
@@ -1013,6 +1153,49 @@ export function freshSnapshot({
     () => known,
   );
   return Promise.race([asked, timeout(timeoutMs).then(() => known)]);
+}
+
+// The fetchSkipped of one Print (awaitPrintConfirmation): asks the batch
+// fresh each time (freshSnapshot — a failed or slow ERP answers with the
+// last status known, so nothing new is dropped) and names those of `wanted`
+// the batch skipped. A label dropped keeps the reason it was dropped with:
+// the row's count leaves it out for good, so the notice must keep naming it,
+// whatever a later answer says about it.
+export function skipWatcher({
+  batch,
+  fetchStatus,
+  timeoutMs,
+  timeout,
+}: {
+  batch: string;
+  fetchStatus: (batches: string[]) => Promise<{ batches: BatchSnapshot[] }>;
+  timeoutMs: number;
+  timeout?: (ms: number) => Promise<unknown>;
+}): {
+  fetchSkipped: (wanted: string[]) => Promise<string[]>;
+  reasons: () => Map<string, string>;
+} {
+  let last: BatchSnapshot | null | undefined;
+  const dropped = new Map<string, string>();
+  return {
+    fetchSkipped: async (wanted) => {
+      last = await freshSnapshot({
+        batch,
+        known: last,
+        fetchStatus,
+        timeoutMs,
+        ...(timeout ? { timeout } : {}),
+      });
+      const skipped = Array.from(skippedReasons(last)).filter(([id]) =>
+        wanted.includes(id),
+      );
+      skipped
+        .filter(([id]) => !dropped.has(id))
+        .forEach(([id, reason]) => dropped.set(id, reason));
+      return skipped.map(([id]) => id);
+    },
+    reasons: () => new Map(dropped),
+  };
 }
 
 // The ready row's "27/29": labels (boxes) the ERP already holds over the

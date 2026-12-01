@@ -20,6 +20,7 @@ import {
   isBusy,
   isPurchasing,
   labelCount,
+  mergeSkipped,
   picklistRows,
   POLL_STALL_TICKS,
   pollStall,
@@ -50,6 +51,10 @@ import {
   rowPrintOrder,
   RowState,
   ShipmentSummary,
+  SKIPPED_WITHOUT_REASON,
+  skippedLabels,
+  skippedReasons,
+  skipWatcher,
   unboughtLabels,
   unqueueRows,
 } from "../components/picklist";
@@ -418,6 +423,255 @@ describe("awaitPrintConfirmation", () => {
 
       expect(result).toEqual({ printed: ["shp_2"], unconfirmed: ["shp_1"] });
       expect(stream.now()).toBeGreaterThanOrEqual(3_000 + 180_000);
+    });
+  });
+
+  describe("labels the ERP's print batch skipped (fetchSkipped)", () => {
+    // 30-11: a refunded order's label was left out of its stack by the ERP.
+    // The row waited the whole idle window for it and then blamed the
+    // printer; Print again could never bring it.
+    const batch = { ...timing, idleTimeoutMs: 180_000 };
+    // The batch's answer from `at` on: the job decides what it skips before
+    // it prints anything.
+    const skipsFrom = (
+      at: number,
+      ids: string[],
+      stream: { now: () => number },
+    ) => {
+      const asked: number[] = [];
+      return {
+        asked,
+        fetchSkipped: async (wanted: string[]) => {
+          asked.push(stream.now());
+          return stream.now() >= at
+            ? ids.filter((id) => wanted.includes(id))
+            : [];
+        },
+      };
+    };
+
+    it("stops waiting for a skipped label as soon as the rest of the stack printed", async () => {
+      const stream = printStream({ shp_1: 6_000, shp_2: 6_000 });
+      const skips = skipsFrom(1_000, ["shp_3"], stream);
+
+      const result = await awaitPrintConfirmation({
+        ids: ["shp_1", "shp_2", "shp_3"],
+        ...batch,
+        ...stream,
+        fetchSkipped: skips.fetchSkipped,
+      });
+
+      expect(result).toEqual({
+        printed: ["shp_1", "shp_2"],
+        unconfirmed: [],
+        skipped: ["shp_3"],
+      });
+      // Asked once, right after the tick that confirmed the stack.
+      expect(skips.asked).toEqual([6_000]);
+      expect(stream.now()).toBe(6_000);
+    });
+
+    it("finds it within skipCheckMs when nothing of the row prints at all", async () => {
+      const stream = printStream({});
+      const skips = skipsFrom(2_000, ["shp_1"], stream);
+
+      const result = await awaitPrintConfirmation({
+        ids: ["shp_1"],
+        ...batch,
+        ...stream,
+        fetchSkipped: skips.fetchSkipped,
+        skipCheckMs: 15_000,
+      });
+
+      expect(result).toEqual({
+        printed: [],
+        unconfirmed: [],
+        skipped: ["shp_1"],
+      });
+      expect(stream.now()).toBe(15_000);
+    });
+
+    it("asks once more before it calls a label unconfirmed", async () => {
+      const stream = printStream({ shp_1: 3_000 });
+      const skips = skipsFrom(150_000, ["shp_2"], stream);
+
+      const result = await awaitPrintConfirmation({
+        ids: ["shp_1", "shp_2"],
+        ...batch,
+        ...stream,
+        fetchSkipped: skips.fetchSkipped,
+        skipCheckMs: 1_000_000,
+      });
+
+      expect(result).toEqual({
+        printed: ["shp_1"],
+        unconfirmed: [],
+        skipped: ["shp_2"],
+      });
+      expect(skips.asked).toEqual([3_000, 183_000]);
+    });
+
+    it("still calls a label the batch did not skip unconfirmed", async () => {
+      const stream = printStream({ shp_1: 3_000 });
+      const skips = skipsFrom(0, [], stream);
+
+      const result = await awaitPrintConfirmation({
+        ids: ["shp_1", "shp_2"],
+        ...batch,
+        ...stream,
+        fetchSkipped: skips.fetchSkipped,
+      });
+
+      expect(result).toEqual({
+        printed: ["shp_1"],
+        unconfirmed: ["shp_2"],
+        skipped: [],
+      });
+      expect(stream.now()).toBeGreaterThanOrEqual(3_000 + 180_000);
+    });
+
+    it("goes on waiting when the ERP's status fails or times out, and drops the label once it answers", async () => {
+      // The popup's real path (skipWatcher → freshSnapshot): a failed or
+      // slow status never throws, it answers with the last one known — none
+      // yet — so nothing is dropped and the batch is asked again later.
+      const stream = printStream({ shp_1: 3_000 });
+      const answered: BatchSnapshot = {
+        batch: "KPB-1",
+        status: "Printed",
+        items: [
+          {
+            karrio_shipment_id: "shp_2",
+            label_attached: false,
+            state: "Skipped",
+            note: "Cancelled while the batch stood ready; not printed.",
+            printed_elsewhere: false,
+          },
+        ],
+      };
+      const never = new Promise<never>(() => undefined);
+      let asks = 0;
+      let timeouts = 0;
+      const watcher = skipWatcher({
+        batch: "KPB-1",
+        fetchStatus: async () => {
+          asks += 1;
+          if (asks === 1) throw new Error("424");
+          if (asks === 2) return never;
+          return { batches: [answered] };
+        },
+        timeoutMs: 3_000,
+        // Only the second ask runs out of time.
+        timeout: () => {
+          timeouts += 1;
+          return timeouts === 2 ? Promise.resolve() : never;
+        },
+      });
+
+      const result = await awaitPrintConfirmation({
+        ids: ["shp_1", "shp_2"],
+        ...batch,
+        ...stream,
+        fetchSkipped: watcher.fetchSkipped,
+        skipCheckMs: 15_000,
+      });
+
+      expect(result).toEqual({
+        printed: ["shp_1"],
+        unconfirmed: [],
+        skipped: ["shp_2"],
+      });
+      // Failed at 3 s, timed out at 18 s, answered at 33 s.
+      expect(asks).toBe(3);
+      expect(stream.now()).toBe(33_000);
+    });
+
+    it("never drops a label released as failed, even one the batch skipped: it may print on its own", async () => {
+      // A purchase that timed out in the browser but went through at
+      // Karrio: released as failed, the batch skips it and no longer holds
+      // it, and its purchase webhook prints it by itself. Dropped from the
+      // watch it would never count as printed, and Retry would buy a second
+      // label for a box that already has one.
+      const stream = printStream({ shp_1: 3_000, shp_2: 10_000 });
+      const wanted: string[][] = [];
+
+      const result = await awaitPrintConfirmation({
+        ids: ["shp_1", "shp_3"],
+        alsoIds: ["shp_2"],
+        ...batch,
+        graceMs: 15_000,
+        ...stream,
+        fetchSkipped: async (ids: string[]) => {
+          wanted.push(ids);
+          return ids.filter((id) => ["shp_2", "shp_3"].includes(id));
+        },
+      });
+
+      expect(result).toEqual({
+        printed: ["shp_1", "shp_2"],
+        unconfirmed: [],
+        skipped: ["shp_3"],
+      });
+      // Only the bought labels are ever asked about.
+      expect(wanted).toEqual([["shp_3"]]);
+    });
+
+    it("does not ask twice in the tick that reaches the verdict, however the clock moves", async () => {
+      // A real clock moves while the ERP answers: the verdict's own look
+      // must not follow straight after a scheduled one in the same tick.
+      const stream = printStream({});
+      let asked = 0;
+
+      await awaitPrintConfirmation({
+        ids: ["shp_1"],
+        ...batch,
+        idleTimeoutMs: 15_000,
+        now: stream.now,
+        sleep: stream.sleep,
+        fetchPrinted: stream.fetchPrinted,
+        fetchSkipped: async () => {
+          asked += 1;
+          await stream.sleep(1);
+          return [];
+        },
+        skipCheckMs: 15_000,
+      });
+
+      // Due at 15 s, which is also the verdict: one ask, not two.
+      expect(asked).toBe(1);
+    });
+
+    it("asks at most once per skipCheckMs while labels keep trickling in", async () => {
+      // The ERP's status shares its rate limit with the label purchases.
+      const ids = Array.from({ length: 20 }, (_, i) => `shp_${i}`);
+      const stream = printStream(
+        Object.fromEntries(ids.map((id, i) => [id, (i + 1) * 3_000])),
+      );
+      const skips = skipsFrom(50_000, ["shp_x"], stream);
+
+      const result = await awaitPrintConfirmation({
+        ids: [...ids, "shp_x"],
+        ...batch,
+        ...stream,
+        fetchSkipped: skips.fetchSkipped,
+        skipCheckMs: 15_000,
+      });
+
+      expect(result.printed).toHaveLength(20);
+      expect(result.skipped).toEqual(["shp_x"]);
+      // At the first confirmation, then never closer than 15 s apart.
+      expect(skips.asked).toEqual([3_000, 18_000, 33_000, 48_000, 63_000]);
+    });
+
+    it("answers exactly as before without fetchSkipped", async () => {
+      const stream = printStream({ shp_1: 0 });
+
+      const result = await awaitPrintConfirmation({
+        ids: ["shp_1"],
+        ...batch,
+        ...stream,
+      });
+
+      expect(result).toStrictEqual({ printed: ["shp_1"], unconfirmed: [] });
     });
   });
 
@@ -1555,6 +1809,250 @@ describe("freshSnapshot", () => {
         timeout: instantly,
       }),
     ).toBe(known);
+  });
+});
+
+// After a refund the ERP leaves a bought label out of its stack, and says why
+// on the item (print_batch_status's note, in the ERP's own words).
+const REFUNDED =
+  "Order refunded in Shopify after the label was bought; not printed. Cancel the label in the Monta portal.";
+const CANCELLED = "Cancelled while the batch stood ready; not printed.";
+const printedWithSkips: BatchSnapshot = {
+  batch: "KPB-1",
+  status: "Printed",
+  items: [
+    {
+      karrio_shipment_id: "shp_1",
+      label_attached: true,
+      state: "Printed",
+      note: "",
+      printed_elsewhere: false,
+    },
+    {
+      karrio_shipment_id: "shp_2",
+      label_attached: false,
+      state: "Skipped",
+      note: REFUNDED,
+      printed_elsewhere: false,
+    },
+    {
+      karrio_shipment_id: "shp_3",
+      label_attached: false,
+      state: "Skipped",
+      note: ` ${CANCELLED} `,
+      printed_elsewhere: false,
+    },
+    {
+      karrio_shipment_id: "shp_4",
+      label_attached: false,
+      state: "Skipped",
+      note: "",
+      printed_elsewhere: false,
+    },
+    {
+      karrio_shipment_id: "shp_5",
+      label_attached: true,
+      state: "Printed",
+      note: "Printed on its own after the batch.",
+      printed_elsewhere: false,
+    },
+    // Skipped, but the label came out before or another batch prints it.
+    {
+      karrio_shipment_id: "shp_6",
+      label_attached: false,
+      state: "Skipped",
+      note: "Already printed.",
+      printed_elsewhere: true,
+    },
+    {
+      karrio_shipment_id: "shp_7",
+      label_attached: false,
+      state: "Skipped",
+      note: "Moved to print batch KPB-2.",
+      printed_elsewhere: true,
+    },
+    // An ERP that sends the note but not where the label went.
+    {
+      karrio_shipment_id: "shp_8",
+      label_attached: false,
+      state: "Skipped",
+      note: REFUNDED,
+    },
+  ],
+};
+
+describe("skippedReasons", () => {
+  const ids = (snapshot: BatchSnapshot | null | undefined) =>
+    Array.from(skippedReasons(snapshot).keys());
+
+  it("names the skipped items whose label the ERP says comes out nowhere, with the note as it wrote it", () => {
+    expect(Array.from(skippedReasons(printedWithSkips))).toEqual([
+      ["shp_2", REFUNDED],
+      ["shp_3", CANCELLED],
+      ["shp_4", SKIPPED_WITHOUT_REASON],
+    ]);
+  });
+
+  it("never names one printed before or held by another batch: that label comes out", () => {
+    // Told apart by printed_elsewhere, never by the note's wording.
+    expect(ids(printedWithSkips)).not.toContain("shp_6");
+    expect(ids(printedWithSkips)).not.toContain("shp_7");
+  });
+
+  it("names nothing for an ERP that does not say where the label went: the popup waits as it did", () => {
+    expect(ids(printedWithSkips)).not.toContain("shp_8");
+    expect(ids(skippedBatch)).toEqual([]);
+    expect(ids(null)).toEqual([]);
+    expect(ids(undefined)).toEqual([]);
+  });
+});
+
+describe("skippedLabels", () => {
+  const targets = [
+    summary("shp_4", "PostNL", "#1004"),
+    summary("shp_2", "DHL", "#1002"),
+    summary("shp_3", "DHL", "#1003", 2),
+  ];
+
+  it("names them as the warehouse does, in print order, with the ERP's reason as it wrote it", () => {
+    expect(
+      skippedLabels(
+        skippedReasons(printedWithSkips),
+        ["shp_4", "shp_3", "shp_2"],
+        targets,
+      ),
+    ).toEqual([
+      { id: "shp_2", orderLabel: "#1002", labels: 1, reason: REFUNDED },
+      { id: "shp_3", orderLabel: "#1003", labels: 2, reason: CANCELLED },
+      {
+        id: "shp_4",
+        orderLabel: "#1004",
+        labels: 1,
+        reason: SKIPPED_WITHOUT_REASON,
+      },
+    ]);
+  });
+
+  it("names a shipment that is not on the row by its id, and leaves out a label that came out", () => {
+    expect(
+      skippedLabels(
+        skippedReasons(printedWithSkips),
+        ["shp_1", "shp_2", "shp_6", "shp_7", "shp_9"],
+        [],
+      ),
+    ).toEqual([
+      { id: "shp_2", orderLabel: "shp_2", labels: 1, reason: REFUNDED },
+    ]);
+  });
+});
+
+describe("skipWatcher", () => {
+  const never = () => new Promise<never>(() => undefined);
+  const item = (
+    id: string,
+    state: string,
+    note: string,
+    printedElsewhere: boolean,
+  ) => ({
+    karrio_shipment_id: id,
+    label_attached: false,
+    state,
+    note,
+    printed_elsewhere: printedElsewhere,
+  });
+  const targets = [
+    summary("shp_2", "DHL", "#1002"),
+    summary("shp_3", "DHL", "#1003"),
+  ];
+
+  it("keeps a dropped label as it was dropped, whatever a later answer says about it", async () => {
+    // The row's count leaves a dropped label out for good, so the notice
+    // must keep naming it: a later answer saying it prints elsewhere
+    // (moved on, or late after all) must not make it vanish from both.
+    const answers: BatchSnapshot[] = [
+      {
+        batch: "KPB-1",
+        status: "Printing",
+        items: [
+          item("shp_2", "Skipped", REFUNDED, false),
+          item("shp_3", "Waiting", "", false),
+        ],
+      },
+      {
+        batch: "KPB-1",
+        status: "Printed",
+        items: [
+          item("shp_2", "Skipped", "Moved to print batch KPB-2.", true),
+          item("shp_3", "Skipped", CANCELLED, false),
+        ],
+      },
+    ];
+    const watcher = skipWatcher({
+      batch: "KPB-1",
+      fetchStatus: async () => ({ batches: answers.splice(0, 1) }),
+      timeoutMs: 3_000,
+      timeout: never,
+    });
+
+    expect(await watcher.fetchSkipped(["shp_2", "shp_3"])).toEqual(["shp_2"]);
+    expect(await watcher.fetchSkipped(["shp_3"])).toEqual(["shp_3"]);
+    expect(skippedLabels(watcher.reasons(), ["shp_2", "shp_3"], targets)).toEqual([
+      { id: "shp_2", orderLabel: "#1002", labels: 1, reason: REFUNDED },
+      { id: "shp_3", orderLabel: "#1003", labels: 1, reason: CANCELLED },
+    ]);
+  });
+
+  it("answers only about what it was asked, and nothing while the ERP fails", async () => {
+    const watcher = skipWatcher({
+      batch: "KPB-1",
+      fetchStatus: () => Promise.reject(new Error("424")),
+      timeoutMs: 3_000,
+      timeout: never,
+    });
+    expect(await watcher.fetchSkipped(["shp_2"])).toEqual([]);
+    expect(watcher.reasons().size).toBe(0);
+
+    const answering = skipWatcher({
+      batch: "KPB-1",
+      fetchStatus: async () => ({
+        batches: [
+          {
+            batch: "KPB-1",
+            status: "Printed",
+            items: [
+              item("shp_2", "Skipped", REFUNDED, false),
+              item("shp_3", "Skipped", CANCELLED, false),
+            ],
+          },
+        ],
+      }),
+      timeoutMs: 3_000,
+      timeout: never,
+    });
+    expect(await answering.fetchSkipped(["shp_3"])).toEqual(["shp_3"]);
+    expect(Array.from(answering.reasons().keys())).toEqual(["shp_3"]);
+  });
+});
+
+describe("mergeSkipped", () => {
+  const label = (id: string, reason: string) => ({
+    id,
+    orderLabel: `#${id}`,
+    labels: 1,
+    reason,
+  });
+
+  it("keeps what a row skipped before, in its place, and adds what is new", () => {
+    expect(
+      mergeSkipped(
+        [label("a", "one"), label("b", "two")],
+        [label("b", "two, again"), label("c", "three")],
+      ),
+    ).toEqual([
+      label("a", "one"),
+      label("b", "two, again"),
+      label("c", "three"),
+    ]);
   });
 });
 

@@ -467,6 +467,23 @@ class TestShipmentActionRelay(TestCase):
             },
         )
 
+    def test_confirmation_scope_is_relayed_read_only_without_arguments(self):
+        self.assertEqual(erp_gate.ERP_SHIPMENT_ACTIONS["get_confirmation_scope"], ())
+        scope = {"also_releases": [{"sales_order": "SO-2", "order_number": "#2"}]}
+        with mock.patch.object(
+            erp_gate.requests,
+            "post",
+            return_value=_response(payload={"message": scope}),
+        ) as post:
+            result = erp_gate.run_erp_shipment_action(
+                _shipment(ERP_META), "get_confirmation_scope", actor="op@example.com"
+            )
+        self.assertEqual(result["also_releases"], scope["also_releases"])
+        self.assertEqual(
+            post.call_args[1]["json"],
+            {"karrio_shipment_id": "shp_test123", "action": "get_confirmation_scope"},
+        )
+
     def test_empty_reason_is_not_filled_by_the_actor_stamp(self):
         # The ERP refuses an empty reason; the stamp must not become one.
         self.assertEqual(

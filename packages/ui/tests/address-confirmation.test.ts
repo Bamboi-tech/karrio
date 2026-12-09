@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   CONFIRMATION_SOURCES,
   composeConfirmationReason,
+  describeAlsoReleases,
 } from "../components/address-confirmation";
 
 describe("composeConfirmationReason", () => {
@@ -50,5 +51,25 @@ describe("composeConfirmationReason", () => {
       "Customer emailed",
       "Other",
     ]);
+  });
+});
+
+describe("describeAlsoReleases", () => {
+  it("names the other orders by their Shopify number", () => {
+    expect(
+      describeAlsoReleases([
+        { sales_order: "SO-2", order_number: "#2026-00002" },
+        { sales_order: "SO-3", order_number: null },
+      ]),
+    ).toBe("This also releases: #2026-00002, SO-3");
+  });
+
+  it("says so when no other order shares the address", () => {
+    expect(describeAlsoReleases([])).toBe("No other orders");
+  });
+
+  it("says nothing while the scope is unknown", () => {
+    expect(describeAlsoReleases(undefined)).toBeNull();
+    expect(describeAlsoReleases(null)).toBeNull();
   });
 });

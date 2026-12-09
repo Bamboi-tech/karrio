@@ -1,6 +1,7 @@
 import {
   QueryClient,
   useMutation,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { ManualShipmentStatusEnum } from "@karrio/types";
@@ -479,6 +480,31 @@ export const printBatchReleaseBody = ({
   not_attempted_ids === undefined
     ? { failed_ids }
     : { failed_ids, not_attempted_ids };
+
+// Read-only: the other orders "Address is correct" would release, so the
+// dialog can name them before the press. One ERP query, no Google call;
+// fetched fresh each time the dialog opens.
+export type ConfirmationScope = {
+  also_releases?: { sales_order: string; order_number?: string | null }[];
+};
+
+export function useConfirmationScope(id?: string, enabled = false) {
+  const karrio = useKarrio();
+  return useQuery<ConfirmationScope>({
+    queryKey: ["erp-confirmation-scope", id],
+    queryFn: () =>
+      karrio.axios
+        .post<ConfirmationScope>(
+          `/v1/shipments/${id}/erp/get-confirmation-scope`,
+        )
+        .then(({ data }) => data),
+    enabled: enabled && !!id,
+    staleTime: 0,
+    cacheTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
 
 export function useERPPrintBatches() {
   const karrio = useKarrio();

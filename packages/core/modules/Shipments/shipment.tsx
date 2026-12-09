@@ -43,7 +43,11 @@ import { RecentActivity } from "@karrio/ui/components/recent-activity";
 import { CopiableLink } from "@karrio/ui/components/copiable-link";
 import { ShipmentMenu } from "@karrio/ui/components/shipment-menu";
 import { AddressConfirmDialog } from "@karrio/ui/components/address-confirm-dialog";
-import { useShipmentERPActions } from "@karrio/hooks/erp-actions";
+import {
+  useConfirmationScope,
+  useShipmentERPActions,
+} from "@karrio/hooks/erp-actions";
+import { describeAlsoReleases } from "@karrio/ui/components/address-confirmation";
 import { useBamboiFeatures } from "@karrio/hooks/bamboi-features";
 import { useNotifier } from "@karrio/ui/core/components/notifier";
 import { formatDateTime, formatRef, isNone, p } from "@karrio/lib";
@@ -125,6 +129,9 @@ export const ShipmentComponent = ({
   const erpActions = useShipmentERPActions(entity_id);
   const { isEnabled } = useBamboiFeatures();
   const [confirmAddressOpen, setConfirmAddressOpen] = React.useState(false);
+  // Fetched only while the dialog is open: names the other orders the
+  // Address-wide confirmation would release.
+  const confirmationScope = useConfirmationScope(entity_id, confirmAddressOpen);
 
   // Where "open the rebuilt draft" leads: inside the preview sheet it swaps
   // the sheet to the new id (the URL's modal param follows); on the full
@@ -931,6 +938,9 @@ export const ShipmentComponent = ({
                       onOpenChange={setConfirmAddressOpen}
                       onConfirm={confirmAddressCorrect}
                       isLoading={erpActions.confirmAddress.isLoading}
+                      alsoReleases={describeAlsoReleases(
+                        confirmationScope.data?.also_releases,
+                      )}
                     />
 
                     <AddressDescription address={shipment.recipient} />

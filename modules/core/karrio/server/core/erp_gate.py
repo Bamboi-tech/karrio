@@ -272,6 +272,9 @@ ERP_SHIPMENT_ACTIONS = {
     # the relay adds no judgement of its own.
     "confirm_address": ("reason",),
     "get_address_review": (),
+    # Read-only: the other orders a confirmation would release, named in the
+    # "Address is correct" dialog before the press.
+    "get_confirmation_scope": (),
     "undo_delivery_outcome": (),
 }
 RUN_DOC_METHOD_PATH = "/api/method/karrio_shipping.api.gates.run_shipment_action"

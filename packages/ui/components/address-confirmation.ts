@@ -36,3 +36,23 @@ export function composeConfirmationReason(
     reason: note ? `Verified via ${picked}: ${note}` : `Verified via ${picked}`,
   };
 }
+
+// One order that confirming this address would release too, as the ERP's
+// get-confirmation-scope returns it. The Shopify number is what the
+// warehouse recognises; the Sales Order name is the fallback.
+export interface ReleasedOrder {
+  sales_order: string;
+  order_number?: string | null;
+}
+
+// The line under the dialog's description. Null while the scope is unknown
+// (loading, or an ERP without the action), so the dialog shows nothing
+// rather than a wrong "No other orders".
+export function describeAlsoReleases(
+  orders: ReleasedOrder[] | null | undefined,
+): string | null {
+  if (!Array.isArray(orders)) return null;
+  if (orders.length === 0) return "No other orders";
+  const names = orders.map((order) => order.order_number || order.sales_order);
+  return `This also releases: ${names.join(", ")}`;
+}

@@ -34,6 +34,9 @@ interface AddressConfirmDialogProps {
   // closes it (same contract as ReasonPromptDialog).
   onConfirm: (reason: string) => void | Promise<unknown>;
   isLoading?: boolean;
+  // "This also releases: …" / "No other orders", from the ERP's read-only
+  // confirmation scope; null while unknown, and then nothing is shown.
+  alsoReleases?: string | null;
 }
 
 // "Address is correct": overrules Google's hint for every order on this
@@ -44,6 +47,7 @@ export function AddressConfirmDialog({
   onOpenChange,
   onConfirm,
   isLoading = false,
+  alsoReleases = null,
 }: AddressConfirmDialogProps) {
   const [source, setSource] = useState<string>("");
   const [detail, setDetail] = useState("");
@@ -95,12 +99,16 @@ export function AddressConfirmDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>Address is correct</AlertDialogTitle>
           <AlertDialogDescription>
-            Overrules Google's hint for every order shipping to this address —
-            ERPNext names the other orders it releases in the confirmation. Say
-            how you verified it; it goes on the record. ERPNext re-checks the
-            verdict, releases the order and rebuilds this shipment; you are
+            Overrules Google's hint for every order shipping to this address.
+            Say how you verified it; it goes on the record. ERPNext re-checks
+            the verdict, releases the order and rebuilds this shipment; you are
             taken to the new draft.
           </AlertDialogDescription>
+          {alsoReleases && (
+            <p className="text-sm font-medium" data-testid="also-releases">
+              {alsoReleases}
+            </p>
+          )}
         </AlertDialogHeader>
 
         <div className="space-y-4 py-2">

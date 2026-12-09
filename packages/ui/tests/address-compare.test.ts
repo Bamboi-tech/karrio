@@ -3,10 +3,12 @@ import {
   addressFieldChanges,
   addressMapLinks,
   addressReviewReason,
+  bagSearchUrl,
   cosmeticStreetKey,
   droppedAddressParts,
   droppedAddressWarning,
   houseNumber,
+  parseBagAddresses,
 } from "../components/address-compare";
 
 const french = {
@@ -123,5 +125,34 @@ describe("Map links", () => {
   });
   it("returns null for an empty address", () => {
     expect(addressMapLinks({})).toBeNull();
+  });
+});
+
+describe("BAG check", () => {
+  it("only looks up Dutch addresses with a postcode and house number", () => {
+    expect(bagSearchUrl({ address_line1: "Kerkstraat 38", postal_code: "5582 ab", country_code: "NL" })).toBe(
+      "https://api.pdok.nl/bzk/locatieserver/search/v3_1/free?q=5582AB%2038&fq=type%3Aadres&fq=postcode%3A5582AB&fq=huisnummer%3A38&rows=100",
+    );
+    expect(bagSearchUrl({ address_line1: "Kerkstraat 38", postal_code: "5582 AB", country_code: "BE" } as never)).toBeNull();
+    expect(bagSearchUrl({ address_line1: "Kerkstraat", postal_code: "5582 AB", country_code: "NL" } as never)).toBeNull();
+  });
+  it("lists the official house numbers with coordinates", () => {
+    const response = {
+      response: {
+        docs: [
+          { huisnummer: 38, huisletter: "B", straatnaam: "Kerkstraat", woonplaatsnaam: "Waalre", centroide_ll: "POINT(5.44 51.39)" },
+          { huisnummer: 38, straatnaam: "Kerkstraat", woonplaatsnaam: "Waalre" },
+          { huisnummer: 38, huisnummertoevoeging: "2", straatnaam: "Kerkstraat", woonplaatsnaam: "Waalre" },
+          { huisnummer: 380, straatnaam: "Kerkstraat", woonplaatsnaam: "Waalre" },
+        ],
+      },
+    };
+    const found = parseBagAddresses(response, "38");
+    expect(found.map((a) => a.houseNumber)).toEqual(["38", "38-2", "38B"]);
+    expect(found[2].coordinates).toEqual({ longitude: 5.44, latitude: 51.39 });
+  });
+  it("ignores anything that is not a search response", () => {
+    expect(parseBagAddresses(null, "1")).toEqual([]);
+    expect(parseBagAddresses({ response: {} }, "1")).toEqual([]);
   });
 });

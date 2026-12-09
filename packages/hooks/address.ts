@@ -1,7 +1,7 @@
 import { AddressFilter, CreateAddressInput, create_address, CREATE_ADDRESS, delete_address, DELETE_ADDRESS, get_addresses, GET_ADDRESSES, UpdateAddressInput, update_address, UPDATE_ADDRESS } from "@karrio/types";
 import { useKarrio, useAuthenticatedQuery, useAuthenticatedMutation } from "./karrio";
 import { gqlstr, insertUrlParam, isNoneOrEmpty } from "@karrio/lib";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import React from "react";
 
 const PAGE_SIZE = 25;
@@ -118,6 +118,23 @@ export function useAddressReview(id?: string, enabled = false) {
     enabled: enabled && !!id,
     staleTime: 0,
     cacheTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+// Public PDOK Locatieserver (BAG) lookup for the address dialog; the caller
+// builds the URL (only Dutch postcode + house number) and parses the answer.
+export function useBagLookup(url?: string | null) {
+  return useQuery<unknown>({
+    queryKey: ["bag-lookup", url],
+    queryFn: async ({ signal }) => {
+      const response = await fetch(url as string, { signal });
+      if (!response.ok) throw new Error(`PDOK answered ${response.status}`);
+      return response.json();
+    },
+    enabled: !!url,
+    staleTime: 10 * 60 * 1000,
     retry: false,
     refetchOnWindowFocus: false,
   });

@@ -1,6 +1,7 @@
 import React from "react";
 import type { AddressType } from "@karrio/types";
 import {
+  type BagAddress,
   addressFieldChanges,
   addressMapLinks,
   droppedAddressWarning,
@@ -64,6 +65,34 @@ export function AddressMapLinks({
           Street View
         </a>
       )}
+    </p>
+  );
+}
+
+/** Official Dutch addresses (BAG, via PDOK) at the typed postcode and house number. */
+export function BagCheck({
+  addresses,
+  loading,
+  failed,
+}: {
+  addresses: BagAddress[];
+  loading?: boolean;
+  failed?: boolean;
+}) {
+  if (loading) return <p className="text-sm text-muted-foreground" role="status">Checking the BAG…</p>;
+  if (failed)
+    return <p className="text-sm text-muted-foreground">The BAG (PDOK) could not be reached.</p>;
+  if (!addresses.length)
+    return (
+      <p className="rounded-md bg-amber-50 text-amber-900 p-3 text-sm" role="status">
+        The BAG has no address at this postal code and house number.
+      </p>
+    );
+  const { street, city } = addresses[0];
+  return (
+    <p className="text-sm" role="status">
+      <span className="font-semibold">Official addresses (BAG):</span> {street}{" "}
+      {addresses.map((address) => address.houseNumber).join(", ")}, {city}
     </p>
   );
 }

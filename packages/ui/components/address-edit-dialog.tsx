@@ -11,15 +11,20 @@ import { AddressForm } from "@karrio/ui/components/address-form";
 import { Button } from "@karrio/ui/components/ui/button";
 import { Loader2 } from "lucide-react";
 import { COUNTRY_WITH_POSTAL_CODE, isEqual } from "@karrio/lib";
-import { useAddressReview } from "@karrio/hooks/address";
+import { useAddressReview, useBagLookup } from "@karrio/hooks/address";
 import {
   AddressSuggestion,
   DELIVERY_FIELDS,
   distinctAddressSuggestion,
 } from "@karrio/ui/components/address-suggestion";
 import { useAPIMetadata } from "@karrio/hooks/api-metadata";
-import { AddressChanges, AddressMapLinks } from "./address-changes";
-import { droppedAddressWarning } from "./address-compare";
+import { AddressChanges, AddressMapLinks, BagCheck } from "./address-changes";
+import {
+  bagSearchUrl,
+  droppedAddressWarning,
+  houseNumber,
+  parseBagAddresses,
+} from "./address-compare";
 
 export interface AddressEditDialogProps {
   header?: string;
@@ -55,6 +60,16 @@ export const AddressEditDialog = ({
     (field) => (currentAddress[field] || "") !== (address[field] || ""),
   );
   const formRef = React.useRef<any>(null);
+  const bagUrl = isOpen && reviewEnabled ? bagSearchUrl(currentAddress) : null;
+  const bag = useBagLookup(bagUrl);
+  const typedNumber =
+    houseNumber(currentAddress.address_line1) || houseNumber(currentAddress.address_line2);
+  const bagAddresses =
+    bagUrl && typedNumber && bag.data ? parseBagAddresses(bag.data, typedNumber.number) : [];
+  const bagCoordinates =
+    bagAddresses.find(
+      (entry) => entry.houseNumber.toLowerCase() === `${typedNumber?.number}${typedNumber?.addition}`,
+    )?.coordinates || bagAddresses[0]?.coordinates;
 
   React.useEffect(() => {
     setCurrentAddress(address || {});
@@ -213,7 +228,14 @@ export const AddressEditDialog = ({
               />
               {reviewEnabled && (
                 <div className="mt-4 space-y-3">
-                  <AddressMapLinks address={currentAddress} />
+                  <AddressMapLinks address={currentAddress} coordinates={bagCoordinates} />
+                  {bagUrl && (
+                    <BagCheck
+                      addresses={bagAddresses}
+                      loading={bag.isFetching && !bag.data}
+                      failed={bag.isError}
+                    />
+                  )}
                   {edited && <AddressChanges original={address} next={currentAddress} />}
                 </div>
               )}

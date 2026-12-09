@@ -182,3 +182,58 @@ export function addressMapLinks(address: Address, coordinates?: MapCoordinates |
       : undefined,
   };
 }
+
+const PDOK_URL = "https://api.pdok.nl/bzk/locatieserver/search/v3_1/free";
+const NL_POSTCODE = /^(\d{4})\s*([A-Za-z]{2})$/;
+
+/** PDOK Locatieserver lookup for a Dutch postcode and house number, else null. */
+export function bagSearchUrl(address: Address) {
+  if (text(address.country_code).toUpperCase() !== "NL") return null;
+  const postcode = text(address.postal_code).match(NL_POSTCODE);
+  const house = houseNumber(address.address_line1) || houseNumber(address.address_line2);
+  if (!postcode || !house) return null;
+  const code = `${postcode[1]}${postcode[2].toUpperCase()}`;
+  // The free search is fuzzy; the exact filters keep only this postcode and number.
+  const filters = ["type:adres", `postcode:${code}`, `huisnummer:${house.number}`]
+    .map((fq) => `&fq=${encodeURIComponent(fq)}`)
+    .join("");
+  return `${PDOK_URL}?q=${encodeURIComponent(`${code} ${house.number}`)}${filters}&rows=100`;
+}
+
+export type BagAddress = {
+  houseNumber: string;
+  street: string;
+  city: string;
+  coordinates?: MapCoordinates;
+};
+
+type PdokDoc = {
+  straatnaam?: string;
+  woonplaatsnaam?: string;
+  huisnummer?: number | string;
+  huisletter?: string;
+  huisnummertoevoeging?: string;
+  postcode?: string;
+  centroide_ll?: string;
+};
+
+/**
+ * The official (BAG) addresses at that postcode and house number, e.g.
+ * "38", "38A", "38-2". Ignores anything that is not a PDOK search response.
+ */
+export function parseBagAddresses(response: unknown, number: string): BagAddress[] {
+  const docs = (response as { response?: { docs?: unknown } })?.response?.docs;
+  if (!Array.isArray(docs)) return [];
+  return (docs as PdokDoc[])
+    .filter((doc) => String(doc.huisnummer ?? "") === number)
+    .map((doc) => {
+      const point = String(doc.centroide_ll ?? "").match(/POINT\(([-\d.]+) ([-\d.]+)\)/);
+      return {
+        houseNumber: `${doc.huisnummer}${doc.huisletter || ""}${doc.huisnummertoevoeging ? `-${doc.huisnummertoevoeging}` : ""}`,
+        street: text(doc.straatnaam),
+        city: text(doc.woonplaatsnaam),
+        coordinates: point ? { longitude: Number(point[1]), latitude: Number(point[2]) } : undefined,
+      };
+    })
+    .sort((a, b) => a.houseNumber.localeCompare(b.houseNumber, "nl", { numeric: true }));
+}

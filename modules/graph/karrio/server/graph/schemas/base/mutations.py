@@ -1133,6 +1133,10 @@ def _notify_recipient_updated(
     data = {
         **manager_serializers.Shipment(shipment).data,
         "previous_recipient": previous_recipient,
+        # Bamboi fork: who saved the correction, from the authenticated
+        # request (never from the input). The ERP applies it as its webhook
+        # user, so without this its audit could only say "Administrator".
+        "recipient_updated_by": getattr(request.user, "email", None),
     }
     tasks.notify_webhooks(
         EventTypes.shipment_recipient_updated.value,

@@ -164,6 +164,7 @@ class TestPartialShipmentMutation(GraphTestCase):
             event_data["previous_recipient"]["address_line1"],
             "125 Church St",
         )
+        self.assertEqual(event_data["recipient_updated_by"], self.user.email)
 
     def test_partial_update_without_recipient_does_not_emit_address_event(self):
         shipment_id = self.shipment["id"]

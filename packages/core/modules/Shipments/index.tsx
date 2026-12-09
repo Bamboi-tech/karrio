@@ -42,6 +42,7 @@ import { useShipmentListPreferences } from "@karrio/hooks/shipment-list-preferen
 import { SHIPMENT_COLUMNS } from "@karrio/lib/shipment-list-preferences";
 import {
   LAST_SHIPMENTS_QUERY_KEY,
+  isReplacedDraft,
   rememberableShipmentsQuery,
 } from "@karrio/lib/shipment-navigation";
 import { Input } from "@karrio/ui/components/ui/input";
@@ -598,6 +599,11 @@ const ShipmentRow = React.memo(function ShipmentRow({
   const salesOrderRef = metadata.sales_order || shipment.reference;
   const orderRef = metadata.shopify_order_number || salesOrderRef || shipment.id;
   const review = getAddressReview(shipment.metadata, shipment.meta);
+  // A draft the ERP voided and rebuilt after an address correction. It is
+  // history, not a second cancellation: named as such and pushed further
+  // into the background than an ordinary cancelled row. (Hiding it needs a
+  // server-side filter, or the page counts would stop matching the rows.)
+  const replaced = isReplacedDraft(shipment);
   const cells: Record<ShipmentColumnId, React.ReactNode> = {
     reference: <div className="flex items-center gap-2"><button type="button" onClick={preview} className="block text-left text-gray-900 hover:underline" style={{ lineHeight: "15px" }}>
       {metadata.shopify_order_number && <span className="block text-xs font-bold">{metadata.shopify_order_number}</span>}
@@ -608,7 +614,9 @@ const ShipmentRow = React.memo(function ShipmentRow({
     date: <span title={formatDateTime(shipment.created_at, timeZone)}>{formatDateTime(shipment.created_at, timeZone)}</span>,
     updated: <span>{formatDateTime(shipment.updated_at, timeZone)}</span>,
     recipient: <span className="block max-w-[220px] truncate" title={formatAddressShort(shipment.recipient as AddressType)}>{shipment.recipient?.person_name || shipment.recipient?.company_name || "—"}</span>,
-    status: <ShipmentsStatusBadge status={cardStatus(shipment)} className="whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium" />,
+    status: replaced
+      ? <span className="whitespace-nowrap rounded-full border border-gray-200 px-2 py-0.5 text-xs font-medium text-gray-400" title="Voided after an address correction; the rebuilt draft carries the order">replaced</span>
+      : <ShipmentsStatusBadge status={cardStatus(shipment)} className="whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium" />,
     service: <div className="flex items-center gap-2">
       {isSelfDelivery(shipment.metadata)
         ? <img src={p`/bamboi_icon.png`} width={20} height={20} alt="Own delivery" className="rounded" />
@@ -631,7 +639,7 @@ const ShipmentRow = React.memo(function ShipmentRow({
       onFocus={schedulePrefetch}
       onBlur={cancelPrefetch}
       data-state={selected ? "selected" : undefined}
-      className={`cursor-pointer ${selected ? "bg-blue-50 hover:bg-blue-50" : shipment.status === "cancelled" ? "bg-gray-50/70 text-gray-400 hover:bg-gray-100" : "hover:bg-gray-50"}`}
+      className={`cursor-pointer ${selected ? "bg-blue-50 hover:bg-blue-50" : shipment.status === "cancelled" ? "bg-gray-50/70 text-gray-400 hover:bg-gray-100" : "hover:bg-gray-50"}${replaced && !selected ? " opacity-50" : ""}`}
     >
       <TableCell className="selector sticky-left select-none text-center">
         <Checkbox aria-label={`Select ${orderRef}`} checked={selected} onCheckedChange={(checked) => onToggle(checked as boolean, shipment.id)} onClick={(event) => onSelectorClick(event, shipment.id)} />

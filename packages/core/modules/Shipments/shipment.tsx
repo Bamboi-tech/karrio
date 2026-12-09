@@ -49,7 +49,9 @@ import { useNotifier } from "@karrio/ui/core/components/notifier";
 import { formatDateTime, formatRef, isNone, p } from "@karrio/lib";
 import {
   LAST_SHIPMENTS_QUERY_KEY,
+  REBUILT_PARAM,
   needsAttentionHref,
+  searchWithout,
   shipmentOrderLabel,
   shipmentsBackHref,
 } from "@karrio/lib/shipment-navigation";
@@ -97,10 +99,13 @@ export const ShipmentComponent = ({
   shipmentId,
   isPreview,
   isSheet,
+  arrivedFromRebuild: rebuiltInSheet,
 }: {
   shipmentId: string;
   isPreview?: boolean;
   isSheet?: boolean;
+  // Set by the preview sheet when it swapped to the draft the ERP rebuilt.
+  arrivedFromRebuild?: boolean;
 }): JSX.Element => {
   const notifier = useNotifier();
   const { setLoading } = useLoader();
@@ -140,7 +145,7 @@ export const ShipmentComponent = ({
   const { previewShipment } = React.useContext(ShipmentPreviewSheetContext);
   const openShipment = (id: string, rebuilt = false) => {
     if (isPreview && typeof previewShipment === "function") {
-      previewShipment(id);
+      previewShipment(id, { rebuilt });
     } else {
       router.push(
         rebuilt
@@ -166,12 +171,24 @@ export const ShipmentComponent = ({
 
   // A draft this page opened because the ERP rebuilt the one being
   // corrected: the address work on it is done, so the page offers the way
-  // back to the worklist. The preview sheet keeps its instance (the id is
-  // remembered); the full page carries ?rebuilt=1 across the navigation.
+  // back to the worklist. The preview sheet remounts this page on every
+  // swap, so it hands the fact in as a prop; the full page carries
+  // ?rebuilt=1 across the navigation, notes it for this id and drops the
+  // param so a reload or a copied link does not repeat the banner.
   const searchParams = useSearchParams();
-  const rebuiltIdRef = React.useRef<string | null>(null);
+  const rebuiltParam = searchParams.get(REBUILT_PARAM) === "1";
+  const [rebuiltPageId, setRebuiltPageId] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    if (!rebuiltParam || isPreview) return;
+    setRebuiltPageId(entity_id);
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${searchWithout(window.location.search, REBUILT_PARAM)}`,
+    );
+  }, [rebuiltParam, entity_id, isPreview]);
   const arrivedFromRebuild =
-    rebuiltIdRef.current === entity_id || searchParams.get("rebuilt") === "1";
+    Boolean(rebuiltInSheet) || rebuiltPageId === entity_id || rebuiltParam;
 
   // Following the ERP. Set the moment this page has reason to expect the
   // draft to be replaced: a saved correction is being validated
@@ -227,7 +244,6 @@ export const ShipmentComponent = ({
       message:
         "ERPNext validated the address and rebuilt the shipment. Opened the new draft.",
     });
-    rebuiltIdRef.current = replacement;
     openShipment(replacement, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [followingSince, replacement]);

@@ -8,7 +8,12 @@ import React from "react";
 // the draft that replaced the one it shows — a cycle if both lived in one file.
 export type ShipmentPreviewSheetContextType = {
   prefetchShipment?: (shipmentId: string) => void;
-  previewShipment: (shipmentId: string) => void;
+  // rebuilt: the sheet opens the draft the ERP rebuilt after an address
+  // correction; the shipment page then offers the way back to the worklist.
+  previewShipment: (
+    shipmentId: string,
+    options?: { rebuilt?: boolean },
+  ) => void;
 };
 
 export const ShipmentPreviewSheetContext =

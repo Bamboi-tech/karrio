@@ -3,6 +3,7 @@ import {
   isReplacedDraft,
   needsAttentionHref,
   rememberableShipmentsQuery,
+  searchWithout,
   shipmentOrderLabel,
   shipmentsBackHref,
 } from '../../lib/shipment-navigation';
@@ -53,5 +54,14 @@ describe('isReplacedDraft', () => {
     expect(isReplacedDraft({ status: 'cancelled', metadata: { replaced_by_shipment: '' } })).toBe(false);
     expect(isReplacedDraft({ status: 'draft', metadata: { replaced_by_shipment: 'shp_new' } })).toBe(false);
     expect(isReplacedDraft({ status: 'cancelled', metadata: null })).toBe(false);
+  });
+});
+
+describe('searchWithout', () => {
+  it('drops the rebuilt marker and keeps the rest', () => {
+    expect(searchWithout('?rebuilt=1', 'rebuilt')).toBe('');
+    expect(searchWithout('?tab=logs&rebuilt=1', 'rebuilt')).toBe('?tab=logs');
+    expect(searchWithout('tab=logs', 'rebuilt')).toBe('?tab=logs');
+    expect(searchWithout(null, 'rebuilt')).toBe('');
   });
 });

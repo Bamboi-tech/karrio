@@ -39,6 +39,19 @@ export function shipmentsBackHref(rememberedQuery: string | null | undefined): s
 
 export const needsAttentionHref = () => `/shipments?${NEEDS_ATTENTION_QUERY}`;
 
+// The full shipment page learns it shows a rebuilt draft from ?rebuilt=1.
+export const REBUILT_PARAM = "rebuilt";
+
+// A URL's search string without one param, "?"-prefixed or "" when nothing
+// is left: used to drop ?rebuilt=1 once the page has taken note of it, so a
+// reload or a copied link does not show the banner again.
+export function searchWithout(search: string | null | undefined, key: string): string {
+  const params = new URLSearchParams((search || "").replace(/^\?/, ""));
+  params.delete(key);
+  const rest = params.toString();
+  return rest ? `?${rest}` : "";
+}
+
 const metadataOf = (metadata: unknown): Record<string, unknown> =>
   metadata && typeof metadata === "object" ? (metadata as Record<string, unknown>) : {};
 

@@ -91,6 +91,7 @@ import {
   runSummary,
   runSummaryText,
   printerStage,
+  trackWaitStart,
   readyPrint,
   readyRows,
   reconcileRow,
@@ -352,6 +353,7 @@ export function PicklistDialog({
       setPrintConfirm(null);
       setSkipped({});
       progressRef.current = {};
+      waitStart.current = {};
     }
   }, [open, shipments]);
 
@@ -463,15 +465,16 @@ export function PicklistDialog({
 
   const setRow = (key: string, state: RowState) => {
     // When the row started waiting for the printer: its elapsed seconds.
-    if (state.phase !== "confirming") delete waitStart.current[key];
-    else waitStart.current[key] ??= Date.now();
+    waitStart.current = trackWaitStart(waitStart.current, key, state.phase, Date.now());
     setRows((current) => ({ ...current, [key]: state }));
   };
   // Back to no state of its own: a batch found again shows the ERP's view.
-  const clearRow = (key: string) =>
+  const clearRow = (key: string) => {
+    waitStart.current = trackWaitStart(waitStart.current, key, undefined, Date.now());
     setRows((current) =>
       Object.fromEntries(Object.entries(current).filter(([name]) => name !== key)),
     );
+  };
 
   const toggle = (key: string, checked: boolean) =>
     setTicked((current) =>
@@ -1115,6 +1118,7 @@ export function PicklistDialog({
         const missing = unboughtLabels(current, targets);
         const unknown = statusUnknown.includes(state.batch);
         const badge = readyBadge(count);
+        const stalled = isPollPaused(stall, state.batch);
         return (
           <span className="inline-flex items-center gap-2">
             {missing && (
@@ -1135,11 +1139,20 @@ export function PicklistDialog({
             ) : (
               <span
                 className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600 tabular-nums"
-                title="Bought; the ERP is still attaching label files. Print now waits for them before the stack goes to the printer."
+                title={
+                  badge.kind === "unknown"
+                    ? "Bought; the ERP's status could not be read. Print works regardless."
+                    : stalled
+                      ? "No new label in the ERP for two minutes. Print anyway: the ERP waits for late labels and prints what it has."
+                      : "Bought; the ERP is still attaching label files. Print now waits for them before the stack goes to the printer."
+                }
               >
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                {/* Spins only while labels are still coming in. */}
+                {badge.kind === "preparing" && !stalled && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
                 {badge.kind === "preparing"
-                  ? `Preparing ${badge.attached}/${badge.labels}`
+                  ? `Preparing ${badge.attached}/${badge.labels}${stalled ? " · still waiting for the ERP, you can print anyway" : ""}`
                   : "Bought"}
               </span>
             )}

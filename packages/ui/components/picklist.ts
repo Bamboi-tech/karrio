@@ -1270,6 +1270,24 @@ export const buyingCount = (
   };
 };
 
+// When each waiting row started waiting for the printer (its elapsed
+// seconds). A row that starts waiting gets now, one that keeps waiting keeps
+// its start, and any other phase — or a cleared row (phase undefined) —
+// forgets it, so the next Print starts at zero. Returns a new map.
+export const trackWaitStart = (
+  starts: Record<string, number>,
+  key: string,
+  phase: RowState["phase"] | undefined,
+  now: number,
+): Record<string, number> => {
+  if (phase === "confirming") {
+    return key in starts ? starts : { ...starts, [key]: now };
+  }
+  if (!(key in starts)) return starts;
+  const { [key]: _forgotten, ...rest } = starts;
+  return rest;
+};
+
 // After this long without a confirmed label the waiting row says why.
 export const WAITING_EXPLAIN_AFTER_MS = 15_000;
 const WAITING_ELAPSED_AFTER_MS = 5_000;
@@ -1407,6 +1425,9 @@ const snapshotSignature = (snapshot: BatchSnapshot | null | undefined): string =
             item.karrio_shipment_id,
             item.label_attached,
             item.state ?? null,
+            // A label handed to the printer is news too: "sent x/N" must not
+            // freeze while PrintNode works through a big stack.
+            item.sent_to_printer ?? null,
           ]),
         ]
       : null,

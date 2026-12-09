@@ -43,6 +43,7 @@ import {
   runSummary,
   runSummaryText,
   printerStage,
+  trackWaitStart,
   readyIds,
   readyPrint,
   readyRows,
@@ -2439,7 +2440,42 @@ describe("batchesToPoll", () => {
   });
 });
 
+describe("trackWaitStart", () => {
+  it("starts the clock when a row starts waiting and keeps it while it waits", () => {
+    const started = trackWaitStart({}, "a", "confirming", 1_000);
+    expect(started).toEqual({ a: 1_000 });
+    expect(trackWaitStart(started, "a", "confirming", 9_000)).toEqual({ a: 1_000 });
+  });
+
+  it("forgets the start when the row stops waiting or is cleared", () => {
+    // Review 9-12: a cleared row kept its old start, so its next Print read
+    // "40 s" right away.
+    expect(trackWaitStart({ a: 1_000, b: 2_000 }, "a", "ready", 5_000)).toEqual({
+      b: 2_000,
+    });
+    expect(trackWaitStart({ a: 1_000 }, "a", undefined, 5_000)).toEqual({});
+  });
+
+  it("never changes the map it was given", () => {
+    const starts = { a: 1_000 };
+    trackWaitStart(starts, "a", undefined, 5_000);
+    trackWaitStart(starts, "b", "confirming", 5_000);
+    expect(starts).toEqual({ a: 1_000 });
+  });
+});
+
 describe("pollStall", () => {
+  it("sees more labels sent to the printer as news", () => {
+    // Review 9-12: otherwise "sent x/N" froze once the batch paused.
+    const printing = (sent: boolean): BatchSnapshot => ({
+      ...snapshot("KPB-1", "Printing", [["shp_1", true]]),
+      items: [{ karrio_shipment_id: "shp_1", label_attached: true, sent_to_printer: sent }],
+    });
+    expect(
+      pollStall({ "KPB-1": 5 }, ["KPB-1"], { "KPB-1": printing(false) }, { "KPB-1": printing(true) }),
+    ).toEqual({ "KPB-1": 0 });
+  });
+
   it("counts the polls in which a batch did not change and starts over when it does", () => {
     const before = {
       "KPB-1": snapshot("KPB-1", "Open", [["shp_1", false]]),

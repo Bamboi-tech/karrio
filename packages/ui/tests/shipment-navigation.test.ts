@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isInNeedsAttention,
   isReplacedDraft,
+  NEXT_IN_NEEDS_ATTENTION_FILTER,
+  nextInWorklist,
   needsAttentionHref,
   rememberableShipmentsQuery,
   searchWithout,
@@ -63,5 +66,29 @@ describe('searchWithout', () => {
     expect(searchWithout('?tab=logs&rebuilt=1', 'rebuilt')).toBe('?tab=logs');
     expect(searchWithout('tab=logs', 'rebuilt')).toBe('?tab=logs');
     expect(searchWithout(null, 'rebuilt')).toBe('');
+  });
+});
+
+describe('nextInWorklist', () => {
+  it('skips the shipment on screen', () => {
+    expect(nextInWorklist(['shp_a', 'shp_b'], 'shp_a')).toBe('shp_b');
+    expect(nextInWorklist(['shp_a', 'shp_b'], 'shp_x')).toBe('shp_a');
+  });
+  it('returns null when nothing else is waiting', () => {
+    expect(nextInWorklist(['shp_a'], 'shp_a')).toBeNull();
+    expect(nextInWorklist([], 'shp_a')).toBeNull();
+  });
+  it('asks the card filter for two rows', () => {
+    expect(NEXT_IN_NEEDS_ATTENTION_FILTER).toMatchObject({ status: ['draft', '_address_review'], metadata_key: 'address_review_required', first: 2 });
+  });
+});
+
+describe('isInNeedsAttention', () => {
+  it('is true for a draft with the review flag, even when false', () => {
+    expect(isInNeedsAttention({ status: 'draft', metadata: { address_review_required: false } })).toBe(true);
+  });
+  it('is false without the flag or once no longer a draft', () => {
+    expect(isInNeedsAttention({ status: 'draft', metadata: {} })).toBe(false);
+    expect(isInNeedsAttention({ status: 'cancelled', metadata: { address_review_required: true } })).toBe(false);
   });
 });

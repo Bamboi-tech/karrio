@@ -39,6 +39,36 @@ export function shipmentsBackHref(rememberedQuery: string | null | undefined): s
 
 export const needsAttentionHref = () => `/shipments?${NEEDS_ATTENTION_QUERY}`;
 
+// The filter for "the next order in Needs Attention": the card's own
+// filter, two rows (one may be the shipment on screen, which is skipped).
+export const NEXT_IN_NEEDS_ATTENTION_FILTER = {
+  status: NEEDS_ATTENTION_STATUS,
+  metadata_key: NEEDS_ATTENTION_METADATA_KEY,
+  offset: 0,
+  first: 2,
+};
+
+// The first worklist row that is not the shipment on screen, or null when
+// the worklist holds nothing else.
+export function nextInWorklist(
+  ids: ReadonlyArray<string>,
+  currentId: string,
+): string | null {
+  return ids.find((id) => id && id !== currentId) ?? null;
+}
+
+// A draft still on the Needs Attention card: the ERP's review flag is
+// present (key presence, like the card's server filter).
+export function isInNeedsAttention(shipment: {
+  status?: string | null;
+  metadata?: unknown;
+}): boolean {
+  return (
+    shipment.status === "draft" &&
+    NEEDS_ATTENTION_METADATA_KEY in metadataOf(shipment.metadata)
+  );
+}
+
 // The full shipment page learns it shows a rebuilt draft from ?rebuilt=1.
 export const REBUILT_PARAM = "rebuilt";
 

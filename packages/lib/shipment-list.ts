@@ -218,11 +218,15 @@ export function readShipmentListCookie(scope: string): ShipmentListView {
   return parseShipmentListView(raw, scope);
 }
 
-// The board's defaults for a view; the URL overrides them.
+// The board's defaults for a view; the URL overrides them. hide_replaced
+// keeps the drafts the ERP voided and rebuilt (address corrections) off the
+// board, filtered server-side so page counts stay exact; search does not
+// use these defaults and still finds them.
 export const shipmentListDefaults = (
   view: Pick<ShipmentListView, "preferences" | "first">,
 ): Record<string, unknown> => ({
   status: ALL_STATUSES,
+  hide_replaced: true,
   first: view.first,
   ...(view.preferences.sort ? { order_by: view.preferences.sort } : {}),
 });

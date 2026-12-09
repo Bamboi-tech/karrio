@@ -6632,6 +6632,7 @@ export interface LogFilter {
 export interface ShipmentFilter {
   order_by?: string | null;
   warehouse_view?: string | null;
+  hide_replaced?: boolean | null;
   offset?: number | null;
   first?: number | null;
   keyword?: string | null;

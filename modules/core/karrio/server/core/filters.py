@@ -363,6 +363,10 @@ class ShipmentFilters(filters.FilterSet):
         help_text="shipment has manifest",
         method="has_manifest_filter",
     )
+    hide_replaced = filters.BooleanFilter(
+        method="hide_replaced_filter",
+        help_text="exclude cancelled drafts the ERP replaced by a rebuilt one",
+    )
     is_return = filters.BooleanFilter(
         field_name="is_return",
         help_text="filter by return shipments",
@@ -654,6 +658,17 @@ class ShipmentFilters(filters.FilterSet):
 
     def has_manifest_filter(self, queryset, name, value):
         return queryset.filter(manifest__isnull=not value)
+
+    def hide_replaced_filter(self, queryset, name, value):
+        # A draft the ERP voided and rebuilt after an address correction is
+        # cancelled and links its successor in metadata.replaced_by_shipment.
+        # It is history, not a cancellation: filtered before pagination so
+        # the board's page counts hold only the rows it shows.
+        if not value:
+            return queryset
+        return queryset.exclude(
+            status="cancelled", metadata__has_key="replaced_by_shipment"
+        )
 
     def request_id_filter(self, queryset, name, value):
         return queryset.filter(meta__request_id=value)

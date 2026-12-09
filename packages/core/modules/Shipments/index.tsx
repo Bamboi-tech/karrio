@@ -601,8 +601,9 @@ const ShipmentRow = React.memo(function ShipmentRow({
   const review = getAddressReview(shipment.metadata, shipment.meta);
   // A draft the ERP voided and rebuilt after an address correction. It is
   // history, not a second cancellation: named as such and pushed further
-  // into the background than an ordinary cancelled row. (Hiding it needs a
-  // server-side filter, or the page counts would stop matching the rows.)
+  // into the background than an ordinary cancelled row. The board hides
+  // these server-side by default (hide_replaced); this marks them wherever
+  // they still show, e.g. with ?hide_replaced=false.
   const replaced = isReplacedDraft(shipment);
   const cells: Record<ShipmentColumnId, React.ReactNode> = {
     reference: <div className="flex items-center gap-2"><button type="button" onClick={preview} className="block text-left text-gray-900 hover:underline" style={{ lineHeight: "15px" }}>

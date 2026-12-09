@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { shipmentListFilter, shipmentQueryFilter } from '../../lib/shipment-list';
 import {
   isInNeedsAttention,
   isReplacedDraft,
@@ -90,5 +91,15 @@ describe('isInNeedsAttention', () => {
   it('is false without the flag or once no longer a draft', () => {
     expect(isInNeedsAttention({ status: 'draft', metadata: {} })).toBe(false);
     expect(isInNeedsAttention({ status: 'cancelled', metadata: { address_review_required: true } })).toBe(false);
+  });
+});
+
+describe('board hides replaced drafts', () => {
+  const view = { preferences: { sort: '' } as never, first: 20 };
+  it('asks the API to hide them by default', () => {
+    expect(shipmentQueryFilter(shipmentListFilter(null, view))).toMatchObject({ hide_replaced: true });
+  });
+  it('lets the URL turn it off', () => {
+    expect(shipmentListFilter({ hide_replaced: 'false' }, view)).toMatchObject({ hide_replaced: false });
   });
 });

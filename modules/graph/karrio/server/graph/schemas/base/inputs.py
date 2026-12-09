@@ -48,6 +48,7 @@ class TrackerFilter(utils.Paginated):
 class ShipmentFilter(utils.Paginated):
     order_by: typing.Optional[str] = strawberry.UNSET
     warehouse_view: typing.Optional[str] = strawberry.UNSET
+    hide_replaced: typing.Optional[bool] = strawberry.UNSET
     keyword: typing.Optional[str] = strawberry.UNSET
     address: typing.Optional[str] = strawberry.UNSET
     id: typing.Optional[typing.List[str]] = strawberry.UNSET

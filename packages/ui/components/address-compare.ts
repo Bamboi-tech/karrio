@@ -22,20 +22,33 @@ export const COMPARED_FIELDS = Object.keys(FIELD_LABELS) as (keyof Address)[];
 
 const text = (value: unknown) => String(value ?? "").normalize("NFKC").trim();
 
+// Letters and digits without the ES2018 /u flag (the dashboard targets ES5):
+// ASCII, Latin-1, Latin Extended-A/B and Latin Extended Additional. The
+// input is NFKC-normalized, so composed accented letters fall in these ranges.
+const LETTERS = "A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF";
+const ALNUM = `${LETTERS}0-9`;
+const NOT_ALNUM = new RegExp(`[^${ALNUM}]+`, "g");
+const WORD_PIECE = new RegExp(`[0-9]+|[${LETTERS}]+`, "g");
+
 // Words of a street line, split at punctuation and at digit/letter seams
 // ("3D" -> "3", "D"), with their original spelling.
 function words(value: string) {
   return value
-    .split(/[^\p{L}\p{N}]+/u)
-    .flatMap((part) => part.split(/(?<=\p{N})(?=\p{L})|(?<=\p{L})(?=\p{N})/u))
+    .split(NOT_ALNUM)
+    .flatMap((part) => part.match(WORD_PIECE) || [])
     .filter(Boolean);
 }
 
 // A house number with its addition: "3D", "150 a", "38-A", "12-3", "12A-2",
 // "12 bis". A word after a space only counts as addition when it is one
 // letter or bis/ter/quater, so "3 Rte de Beaune" has no addition.
-const HOUSE_NUMBER =
-  /(?<![\p{L}\p{N}])(\d+)(\s+(?:bis|ter|quater|\p{L})(?![\p{L}\p{N}])|(?:\p{L}{1,3}(?!\p{L}))?(?:\s*[-/]\s*[\p{L}\p{N}]{1,4}(?![\p{L}\p{N}]))?)/giu;
+// Groups: 1 the boundary before the number, 2 the number, 3 the addition.
+const houseNumberPattern = () =>
+  new RegExp(
+    `(^|[^${ALNUM}])([0-9]+)(\\s+(?:bis|ter|quater|[${LETTERS}])(?![${ALNUM}])|(?:[${LETTERS}]{1,3}(?![${LETTERS}]))?(?:\\s*[-/]\\s*[${ALNUM}]{1,4}(?![${ALNUM}]))?)`,
+    "gi",
+  );
+const FOLLOWED_BY_WORD = new RegExp(`^\\s+[${LETTERS}]{2,}`);
 
 // "2e Kosterstraat", "1ste Jan Steenstraat": a number in the street name.
 const ORDINAL = /^(?:e|ste|de|st|nd|rd|th|er|re|eme|ème)$/i;
@@ -57,18 +70,20 @@ export type HouseNumber = {
  */
 export function houseNumber(line: unknown): HouseNumber | null {
   const value = text(line);
-  const found = Array.from(value.matchAll(HOUSE_NUMBER)).filter((match) => {
-    const raw = match[2] || "";
-    const rest = value.slice((match.index ?? 0) + match[0].length);
-    return !(ORDINAL.test(raw) && /^\s+\p{L}{2,}/u.test(rest));
-  });
-  const match = found[found.length - 1];
-  if (!match) return null;
-  const additionDisplay = (match[2] || "").trim().replace(/^[-/]\s*/, "").toUpperCase();
+  const pattern = houseNumberPattern();
+  let match: RegExpExecArray | null = null;
+  let last: RegExpExecArray | null = null;
+  while ((match = pattern.exec(value))) {
+    const raw = match[3] || "";
+    const rest = value.slice(match.index + match[0].length);
+    if (!(ORDINAL.test(raw) && FOLLOWED_BY_WORD.test(rest))) last = match;
+  }
+  if (!last) return null;
+  const additionDisplay = (last[3] || "").trim().replace(/^[-/]\s*/, "").toUpperCase();
   return {
-    number: match[1],
-    addition: additionDisplay.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ""),
-    display: `${match[1]}${(match[2] || "").toUpperCase()}`,
+    number: last[2],
+    addition: additionDisplay.toLowerCase().replace(NOT_ALNUM, ""),
+    display: `${last[2]}${(last[3] || "").toUpperCase()}`,
     additionDisplay,
   };
 }
@@ -168,8 +183,8 @@ export function addressFieldChanges(original: Address, next: Address): AddressFi
 export function cosmeticStreetKey(value: unknown) {
   return text(value)
     .toLowerCase()
-    .replace(/(\p{N})[^\p{L}\p{N}]+(?=\p{N})/gu, "$1|")
-    .replace(/[^\p{L}\p{N}|]+/gu, "");
+    .replace(new RegExp(`([0-9])[^${ALNUM}]+(?=[0-9])`, "g"), "$1|")
+    .replace(new RegExp(`[^${ALNUM}|]+`, "g"), "");
 }
 
 const COMPONENT_NAMES: Record<string, string> = {

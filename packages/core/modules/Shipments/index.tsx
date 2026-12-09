@@ -40,6 +40,10 @@ import { FiltersCard } from "@karrio/ui/components/filters-card";
 import { ShipmentListSettings } from "@karrio/ui/components/shipment-list-settings";
 import { useShipmentListPreferences } from "@karrio/hooks/shipment-list-preferences";
 import { SHIPMENT_COLUMNS } from "@karrio/lib/shipment-list-preferences";
+import {
+  LAST_SHIPMENTS_QUERY_KEY,
+  rememberableShipmentsQuery,
+} from "@karrio/lib/shipment-navigation";
 import { Input } from "@karrio/ui/components/ui/input";
 import { StatusTimeline } from "@karrio/ui/components/status-timeline";
 import { ListPagination } from "@karrio/ui/components/list-pagination";
@@ -1935,6 +1939,18 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
     if (appliedSearchParams.current === searchParamsString) return;
     appliedSearchParams.current = searchParamsString;
     updateFilter();
+  }, [searchParamsString]);
+  // Remember the card for the shipment page's "Shipments" link (per tab),
+  // so going back lands on the same filter instead of All.
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(
+        LAST_SHIPMENTS_QUERY_KEY,
+        rememberableShipmentsQuery(searchParamsString),
+      );
+    } catch {
+      // Storage unavailable (private mode, blocked): back goes to All.
+    }
   }, [searchParamsString]);
   useEffect(() => {
     updatedSelection(selection, visibleShipments);

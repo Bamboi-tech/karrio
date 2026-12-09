@@ -64,6 +64,16 @@ describe("describeAlsoReleases", () => {
     ).toBe("This also releases: #2026-00002, SO-3");
   });
 
+  it("names at most ten orders and counts the rest", () => {
+    const orders = Array.from({ length: 13 }, (_, i) => ({
+      sales_order: `SO-${i + 1}`,
+    }));
+    expect(describeAlsoReleases(orders)).toBe(
+      "This also releases: SO-1, SO-2, SO-3, SO-4, SO-5, SO-6, SO-7, SO-8, SO-9, SO-10 … and 3 more",
+    );
+    expect(describeAlsoReleases(orders.slice(0, 10))).not.toContain("more");
+  });
+
   it("says so when no other order shares the address", () => {
     expect(describeAlsoReleases([])).toBe("No other orders");
   });

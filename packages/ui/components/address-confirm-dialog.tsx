@@ -104,6 +104,11 @@ export function AddressConfirmDialog({
             the verdict, releases the order and rebuilds this shipment; you are
             taken to the new draft.
           </AlertDialogDescription>
+          {!alsoReleases && (
+            <p className="text-sm text-muted-foreground">
+              ERPNext names the other orders it releases in the confirmation.
+            </p>
+          )}
           {alsoReleases && (
             <p className="text-sm font-medium" data-testid="also-releases">
               {alsoReleases}

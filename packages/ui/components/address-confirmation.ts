@@ -48,11 +48,19 @@ export interface ReleasedOrder {
 // The line under the dialog's description. Null while the scope is unknown
 // (loading, or an ERP without the action), so the dialog shows nothing
 // rather than a wrong "No other orders".
+// Same cap as the ERP's audit line, so a shared business address does not
+// turn the dialog into a wall of order numbers.
+export const MAX_RELEASED_NAMED = 10;
+
 export function describeAlsoReleases(
   orders: ReleasedOrder[] | null | undefined,
 ): string | null {
   if (!Array.isArray(orders)) return null;
   if (orders.length === 0) return "No other orders";
-  const names = orders.map((order) => order.order_number || order.sales_order);
-  return `This also releases: ${names.join(", ")}`;
+  const names = orders
+    .slice(0, MAX_RELEASED_NAMED)
+    .map((order) => order.order_number || order.sales_order);
+  const more = orders.length - names.length;
+  const tail = more > 0 ? ` … and ${more} more` : "";
+  return `This also releases: ${names.join(", ")}${tail}`;
 }

@@ -276,6 +276,27 @@ ERP_SHIPMENT_ACTIONS = {
 }
 RUN_DOC_METHOD_PATH = "/api/method/karrio_shipping.api.gates.run_shipment_action"
 
+# Actions whose audit entry in the ERP is written under the relay's API user
+# (karrio-dashboard@bamboi.eu), mapped to the argument that lands on the
+# record. The relay appends the signed-in dashboard user to it, so the record
+# says which person confirmed — not only which service account relayed it.
+# Server-side only: the dashboard cannot send or override this.
+ERP_ACTOR_STAMPED_ARGS = {"confirm_address": "reason"}
+
+
+def attribute_dashboard_actor(action: str, arguments: dict, actor: str = None) -> dict:
+    """Return ``arguments`` with the dashboard user appended to the audited
+    argument of ``action`` ("<reason> (confirmed by <actor> via dashboard)").
+
+    Unchanged when the action is not stamped, no actor is known, or the
+    argument is empty — an empty reason must still reach the ERP empty, so the
+    ERP refuses it instead of accepting the stamp as the reason."""
+    field = ERP_ACTOR_STAMPED_ARGS.get(action)
+    text = str(arguments.get(field) or "").strip() if field else ""
+    if not field or not actor or not text:
+        return arguments
+    return {**arguments, field: f"{text} (confirmed by {actor} via dashboard)"}
+
 
 def _erp_error_message(response) -> str:
     """Best-effort human message out of a Frappe error response."""
@@ -294,13 +315,17 @@ def _erp_error_message(response) -> str:
     return "ERP refused the action."
 
 
-def run_erp_shipment_action(shipment, action: str, args: dict = None) -> dict:
+def run_erp_shipment_action(
+    shipment, action: str, args: dict = None, actor: str = None
+) -> dict:
     """Relay one warehouse action to the ERP's Karrio Shipment document.
 
     ``args`` carries the method arguments for the actions that take any
     (``record_delivery_outcome``); it is validated against
     ``ERP_SHIPMENT_ACTIONS`` so a caller can never reach an ERP method or an
-    ERP argument the fork did not whitelist.
+    ERP argument the fork did not whitelist. ``actor`` is the signed-in
+    dashboard user, appended server-side to audited arguments (see
+    ``ERP_ACTOR_STAMPED_ARGS``); it never comes from the request body.
 
     Returns ``{"message": <ERP's own success message>}``, plus whatever extra
     keys the ERP method chose to return next to its message. Raises with the
@@ -331,6 +356,8 @@ def run_erp_shipment_action(shipment, action: str, args: dict = None) -> dict:
             code="erp_action_invalid_args",
             status_code=400,
         )
+
+    arguments = attribute_dashboard_actor(action, arguments, actor)
 
     metadata = getattr(shipment, "metadata", None) or {}
     docname = metadata.get("karrio_shipment")

@@ -446,6 +446,51 @@ class TestShipmentActionRelay(TestCase):
                     expected["args"] = {}
                 self.assertEqual(kwargs["json"], expected)
 
+    def test_confirm_address_reason_names_the_dashboard_user(self):
+        with mock.patch.object(
+            erp_gate.requests,
+            "post",
+            return_value=_response(payload={"message": "Done."}),
+        ) as post:
+            erp_gate.run_erp_shipment_action(
+                _shipment(ERP_META),
+                "confirm_address",
+                args={"reason": "Verified via Street View"},
+                actor="operator@example.com",
+            )
+        _args, kwargs = post.call_args
+        self.assertEqual(
+            kwargs["json"]["args"],
+            {
+                "reason": "Verified via Street View "
+                "(confirmed by operator@example.com via dashboard)"
+            },
+        )
+
+    def test_empty_reason_is_not_filled_by_the_actor_stamp(self):
+        # The ERP refuses an empty reason; the stamp must not become one.
+        self.assertEqual(
+            erp_gate.attribute_dashboard_actor(
+                "confirm_address", {"reason": "  "}, "operator@example.com"
+            ),
+            {"reason": "  "},
+        )
+
+    def test_actor_is_not_added_to_other_actions_or_without_a_user(self):
+        args = {"outcome": "delivered", "note": "left at door"}
+        self.assertEqual(
+            erp_gate.attribute_dashboard_actor(
+                "record_delivery_outcome", args, "operator@example.com"
+            ),
+            args,
+        )
+        self.assertEqual(
+            erp_gate.attribute_dashboard_actor(
+                "confirm_address", {"reason": "Verified via Kadaster/BAG"}, None
+            ),
+            {"reason": "Verified via Kadaster/BAG"},
+        )
+
     def test_dashboard_spellings_resolve_to_whitelisted_actions(self):
         """The route translates kebab-case; every dashboard spelling must land
         on a whitelisted snake_case action."""

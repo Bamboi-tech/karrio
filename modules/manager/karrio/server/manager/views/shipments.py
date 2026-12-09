@@ -340,6 +340,8 @@ class ShipmentERPAction(APIView):
             shipment,
             action.replace("-", "_"),
             args=request.data or None,
+            # Who pressed the button; the ERP only sees the relay's API user.
+            actor=getattr(request.user, "email", None),
         )
 
         return Response(result)

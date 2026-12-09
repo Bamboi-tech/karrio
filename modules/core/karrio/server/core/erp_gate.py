@@ -289,7 +289,7 @@ ERP_ACTOR_STAMPED_ARGS = {"confirm_address": "reason"}
 
 def attribute_dashboard_actor(action: str, arguments: dict, actor: str = None) -> dict:
     """Return ``arguments`` with the dashboard user appended to the audited
-    argument of ``action`` ("<reason> (confirmed by <actor> via dashboard)").
+    argument of ``action`` ("<reason> (confirmed by <actor> via Karrio)").
 
     Unchanged when the action is not stamped, no actor is known, or the
     argument is empty — an empty reason must still reach the ERP empty, so the
@@ -298,7 +298,7 @@ def attribute_dashboard_actor(action: str, arguments: dict, actor: str = None) -
     text = str(arguments.get(field) or "").strip() if field else ""
     if not field or not actor or not text:
         return arguments
-    return {**arguments, field: f"{text} (confirmed by {actor} via dashboard)"}
+    return {**arguments, field: f"{text} (confirmed by {actor} via Karrio)"}
 
 
 def _erp_error_message(response) -> str:

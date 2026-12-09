@@ -463,7 +463,7 @@ class TestShipmentActionRelay(TestCase):
             kwargs["json"]["args"],
             {
                 "reason": "Verified via Street View "
-                "(confirmed by operator@example.com via dashboard)"
+                "(confirmed by operator@example.com via Karrio)"
             },
         )
 

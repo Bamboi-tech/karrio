@@ -1,3 +1,14 @@
+# Pick & Print: print progress you can read — 2026-12-09 (CU-1248uf4cnuv)
+
+From the 3-12 recording: rows read "Ready" while their Print still said 15/26 (~50 s), "Buying… x/25" on a 26-box row, "Waiting for printer… 0/26" for 75 s without a sign, and no summary after "All picked & labeled".
+
+- A pre-staged row says "Ready" only when every bought label is attached in the ERP; until then a grey "Preparing 15/26" (spinner), and "Bought" while the ERP's status cannot be read (`readyBadge`). Print stays clickable as before (the ERP waits for late labels itself).
+- "Buying… 16/26 labels" counts labels (boxes), the unit of the row's total and its Print, over what this purchase run buys (a Retry: only the missing ones); the tooltip names orders and labels (`buyingCount`). The 25 on 3-12 was the number of shipments in a 26-box row with a two-box order.
+- A row waiting for the printer shows its seconds since Print, and after 15 s without a confirmed label "the printer confirms the stack at once" (`waitingNote`). Cause, ERP side: `run_print_batch` waits for PrintNode's done on every job of the batch, then stamps `printed_at` per shipment and only then mirrors it to Karrio, so the popup's count jumps from 0 to N in one go. No poll change.
+- Once every row is ticked, a green line sums the run ("33 orders · 34/34 labels printed", plus failed rows, rows never printed, labels skipped; `runSummary`/`runSummaryText`) and the closing toast "Pick & Print run confirmed" carries it.
+- No server, relay or ERP change needed; no new dependency. Release order: none. Diagram: no flow change.
+- Not seen in a browser; helpers covered in `packages/ui/tests/picklist.test.ts`.
+
 # Pick & Print: why a label was skipped, in the popup — 2026-12-01 (CU-1248uf4aup8)
 
 - After Print on a batched row (plain or pre-staged) the popup asks the batch's status while it waits for the printer (after each confirmation, else every 15 s, once more before a verdict): a label the ERP Skipped is no longer waited for or blamed on the printer. The row reads "48 labels printed" + "1 skipped" (amber), and a notice above the list ("1 label not printed — the ERP skipped it", "BAM-01: 48 printed, 1 skipped", "<order number> — <the ERP's note>") stays until the popup is closed. Purchases the row released as failed itself are not listed (its Retry names them). The note is shown as the ERP wrote it (English), not translated. Needs karrio_shipping's `note` in `print_batch_status` (same ClickUp task); against an older ERP nothing is called skipped and the popup behaves as before. No server or relay change, no new dependency. Release order: none required.

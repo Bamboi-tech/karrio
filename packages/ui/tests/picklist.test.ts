@@ -37,6 +37,11 @@ import {
   progressLabels,
   queueRows,
   readyLabels,
+  readyBadge,
+  buyingCount,
+  waitingNote,
+  runSummary,
+  runSummaryText,
   readyIds,
   readyPrint,
   readyRows,
@@ -1689,6 +1694,155 @@ describe("readyLabels", () => {
       labels: 2,
       attachedLabels: null,
     });
+  });
+});
+
+describe("readyBadge", () => {
+  it("is Ready only when every bought label is attached", () => {
+    expect(readyBadge({ labels: 26, attachedLabels: 26 })).toEqual({
+      kind: "ready",
+    });
+  });
+
+  it("says Preparing with the count while labels are still arriving", () => {
+    expect(readyBadge({ labels: 26, attachedLabels: 15 })).toEqual({
+      kind: "preparing",
+      attached: 15,
+      labels: 26,
+    });
+  });
+
+  it("says unknown, never Ready, while the ERP's status cannot be read", () => {
+    expect(readyBadge({ labels: 4, attachedLabels: null })).toEqual({
+      kind: "unknown",
+    });
+  });
+});
+
+describe("buyingCount", () => {
+  // 3-12: a 26-box row with one two-box order counted "Buying… x/25".
+  const targets = [
+    summary("shp_1", "DHL", "#1", 2),
+    summary("shp_2", "DHL", "#2", 1),
+    summary("shp_3", "DHL", "#3", 1),
+  ];
+
+  it("counts labels (boxes), like the row's total and its Print", () => {
+    expect(
+      buyingCount(targets, { bought: ["shp_1"], failedIds: ["shp_2"] }),
+    ).toEqual({ done: 3, labels: 4, orders: 3 });
+  });
+
+  it("starts at zero before the first purchase", () => {
+    expect(buyingCount(targets, { bought: [], failedIds: [] })).toEqual({
+      done: 0,
+      labels: 4,
+      orders: 3,
+    });
+  });
+
+  it("counts a shipment off the row as one label", () => {
+    expect(
+      buyingCount(targets.slice(1), { bought: ["shp_9"], failedIds: [] }),
+    ).toEqual({ done: 1, labels: 2, orders: 2 });
+  });
+});
+
+describe("waitingNote", () => {
+  it("says nothing in the first seconds", () => {
+    expect(waitingNote(0, 26, 4_000)).toBeNull();
+  });
+
+  it("explains the wait once nothing has been confirmed for a while", () => {
+    expect(waitingNote(0, 26, 20_000)).toBe(
+      "20 s · the printer confirms the stack at once",
+    );
+  });
+
+  it("only shows the elapsed time once labels come in", () => {
+    expect(waitingNote(12, 26, 61_500)).toBe("61 s");
+  });
+
+  it("says nothing once every label is confirmed", () => {
+    expect(waitingNote(26, 26, 90_000)).toBeNull();
+  });
+});
+
+describe("runSummary", () => {
+  const states: Record<string, RowState> = {
+    a: { phase: "printed", labels: 26 },
+    b: { phase: "printed", labels: 4 },
+    c: {
+      phase: "failed",
+      reason: "PrintNode job 1 failed.",
+      retryIds: [],
+      retryLabels: 0,
+      printBatch: "KPB-1",
+      unconfirmedIds: ["shp_1"],
+    },
+  };
+
+  it("adds up the labels printed, the rows that failed and those never printed", () => {
+    expect(
+      runSummary(states, ["a", "b", "c", "d"], {
+        orders: 33,
+        labels: 34,
+        skippedLabels: 1,
+      }),
+    ).toEqual({
+      orders: 33,
+      labels: 34,
+      printedLabels: 30,
+      printedRows: 2,
+      failedRows: 1,
+      notPrintedRows: 1,
+      skippedLabels: 1,
+      rows: 4,
+    });
+  });
+
+  it("only counts the rows that have labels", () => {
+    expect(
+      runSummary(states, ["a"], { orders: 2, labels: 26, skippedLabels: 0 }),
+    ).toMatchObject({ rows: 1, failedRows: 0, notPrintedRows: 0 });
+  });
+});
+
+describe("runSummaryText", () => {
+  const base = {
+    orders: 33,
+    labels: 34,
+    printedLabels: 34,
+    printedRows: 4,
+    failedRows: 0,
+    notPrintedRows: 0,
+    skippedLabels: 0,
+    rows: 4,
+  };
+
+  it("names orders and labels printed when everything came out", () => {
+    expect(runSummaryText(base)).toBe("33 orders · 34/34 labels printed");
+  });
+
+  it("adds what did not come out", () => {
+    expect(
+      runSummaryText({
+        ...base,
+        printedLabels: 29,
+        printedRows: 2,
+        failedRows: 1,
+        notPrintedRows: 1,
+        skippedLabels: 1,
+      }),
+    ).toBe(
+      "33 orders · 29/34 labels printed · 1 row failed · 1 row not printed · 1 label skipped",
+    );
+  });
+
+  it("says singular for one order and one label", () => {
+    expect(
+      runSummaryText({ ...base, orders: 1, labels: 1, printedLabels: 1 }),
+    ).toBe("1 order · 1/1 label printed");
   });
 });
 

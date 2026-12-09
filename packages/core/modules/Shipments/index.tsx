@@ -1584,7 +1584,7 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
   // purchase; the own-delivery rows get theirs here, so "alles bevestigd"
   // also means "alles geregistreerd". Best-effort, same as everywhere: a
   // refused pick is reported, never a blocker.
-  const confirmPicklistRun = async (ownIds: string[]) => {
+  const confirmPicklistRun = async (ownIds: string[], summary?: string) => {
     const byId = new Map(picklistRowsRef.current.map((row) => [row.id, row]));
     const targets = ownIds
       .flatMap((id) => byId.get(id) ?? [])
@@ -1612,10 +1612,14 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
 
     toast({
       title: "Pick & Print run confirmed",
-      description:
+      description: [
+        summary,
         recorded > 0
           ? `${recorded} own-delivery pick(s) recorded in the ERP.`
           : "All rows confirmed.",
+      ]
+        .filter(Boolean)
+        .join(" — "),
     });
     reportBulkFailures("Own-delivery picks", failures);
   };

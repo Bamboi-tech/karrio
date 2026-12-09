@@ -635,7 +635,12 @@ export type RowState =
   | { phase: "idle" }
   | { phase: "queued" }
   | { phase: "picking" }
-  | { phase: "buying"; progress?: PurchaseProgress & { total: number } }
+  | {
+      phase: "buying";
+      // ids: the shipments this purchase run buys (a Retry: only the
+      // missing ones of the row).
+      progress?: PurchaseProgress & { total: number; ids?: string[] };
+    }
   | ({ phase: "ready" } & PrestagedRow)
   | { phase: "confirming"; labels: number; confirmedLabels: number }
   | { phase: "printed"; labels: number }
@@ -1214,6 +1219,123 @@ export const readyLabels = (
         : labelCount(boughtTargets.filter((t) => attached.includes(t.id))),
   };
 };
+
+// The ready row's badge. "Ready" only once every bought label is attached
+// in the ERP, so Print sends the whole stack; until then "Preparing 15/26"
+// (3-12: rows read Ready while their Print still said 15/26 for ~50 s).
+// Unknown while the ERP's status cannot be read: never claim Ready then.
+export type ReadyBadge =
+  | { kind: "ready" }
+  | { kind: "preparing"; attached: number; labels: number }
+  | { kind: "unknown" };
+
+export const readyBadge = (count: {
+  labels: number;
+  attachedLabels: number | null;
+}): ReadyBadge => {
+  if (count.attachedLabels === null) return { kind: "unknown" };
+  return count.attachedLabels >= count.labels
+    ? { kind: "ready" }
+    : { kind: "preparing", attached: count.attachedLabels, labels: count.labels };
+};
+
+// The buying row's "Buying… 16/26": labels (boxes) tried so far over the
+// row's labels, the same unit as its total and its Print — not shipments
+// (3-12: a 26-box row with a two-box order counted "x/25"). orders is the
+// number of shipments being bought, for the tooltip. A shipment that is not
+// on the row counts as one label.
+export const buyingCount = (
+  targets: ShipmentSummary[],
+  progress: { bought: string[]; failedIds: string[] },
+): { done: number; labels: number; orders: number } => {
+  const tried = new Set([...progress.bought, ...progress.failedIds]);
+  const onRow = targets.filter((target) => tried.has(target.id));
+  const elsewhere = [...tried].filter(
+    (id) => !targets.some((target) => target.id === id),
+  );
+  return {
+    done: labelCount(onRow) + elsewhere.length,
+    labels: labelCount(targets),
+    orders: targets.length,
+  };
+};
+
+// After this long without a confirmed label the waiting row says why.
+export const WAITING_EXPLAIN_AFTER_MS = 15_000;
+const WAITING_ELAPSED_AFTER_MS = 5_000;
+
+// The line under "Waiting for printer… 0/26": the seconds since Print, and —
+// while nothing is confirmed yet — that the ERP confirms a batch's labels
+// together, after PrintNode reported every job done (3-12: 0/26 for 75 s,
+// then 24/26 and 26/26 in one go). Null when there is nothing to add.
+export const waitingNote = (
+  confirmed: number,
+  labels: number,
+  elapsedMs: number,
+): string | null => {
+  if (labels > 0 && confirmed >= labels) return null;
+  if (elapsedMs < WAITING_ELAPSED_AFTER_MS) return null;
+  const seconds = `${Math.floor(elapsedMs / 1000)} s`;
+  return confirmed === 0 && elapsedMs >= WAITING_EXPLAIN_AFTER_MS
+    ? `${seconds} · the printer confirms the stack at once`
+    : seconds;
+};
+
+// What the popup reports once the run is over (before "All picked &
+// labeled"): orders and labels on the list, labels printed, rows printed,
+// rows red, rows never printed and labels the ERP skipped. rowKeys are the
+// rows that have labels to print.
+export interface RunSummary {
+  orders: number;
+  labels: number;
+  printedLabels: number;
+  printedRows: number;
+  failedRows: number;
+  notPrintedRows: number;
+  skippedLabels: number;
+  rows: number;
+}
+
+export const runSummary = (
+  states: Record<string, RowState>,
+  rowKeys: string[],
+  totals: { orders: number; labels: number; skippedLabels: number },
+): RunSummary => {
+  const phases = rowKeys.map((key) => states[key]);
+  const printed = phases.filter(
+    (state): state is Extract<RowState, { phase: "printed" }> =>
+      state?.phase === "printed",
+  );
+  const failedRows = phases.filter((state) => state?.phase === "failed").length;
+  return {
+    orders: totals.orders,
+    labels: totals.labels,
+    printedLabels: printed.reduce((total, state) => total + state.labels, 0),
+    printedRows: printed.length,
+    failedRows,
+    notPrintedRows: rowKeys.length - printed.length - failedRows,
+    skippedLabels: totals.skippedLabels,
+    rows: rowKeys.length,
+  };
+};
+
+const plural = (count: number, noun: string) =>
+  `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+// One line for the run: "33 orders · 34/34 labels printed", then only what
+// did not come out (failed rows, rows never printed, labels the ERP skipped).
+export const runSummaryText = (summary: RunSummary): string =>
+  [
+    plural(summary.orders, "order"),
+    `${summary.printedLabels}/${plural(summary.labels, "label")} printed`,
+    summary.failedRows > 0 && `${plural(summary.failedRows, "row")} failed`,
+    summary.notPrintedRows > 0 &&
+      `${plural(summary.notPrintedRows, "row")} not printed`,
+    summary.skippedLabels > 0 &&
+      `${plural(summary.skippedLabels, "label")} skipped`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
 // One status call covers every batch the ERP accepts in one request.
 const STATUS_MAX_BATCHES = 50;

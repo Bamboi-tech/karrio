@@ -85,6 +85,11 @@ import {
   queueRows,
   readyIds,
   readyLabels,
+  readyBadge,
+  buyingCount,
+  waitingNote,
+  runSummary,
+  runSummaryText,
   readyPrint,
   readyRows,
   reconcileRow,
@@ -215,7 +220,8 @@ export function PicklistDialog({
   onRetryPrintBatch?: (batch: string) => Promise<void>;
   // Fired once when the operator confirms the whole run (every row ticked).
   // The page uses it to record the own-delivery picks.
-  onConfirmAll?: (ownIds: string[]) => void;
+  // summary: the run in one line (runSummaryText), for the closing toast.
+  onConfirmAll?: (ownIds: string[], summary?: string) => void;
   // PDF fallback over everything bought so far — for the day the printer or
   // PrintNode is down. Absent until something was bought.
   onOpenLabels?: (() => void) | null;
@@ -299,6 +305,18 @@ export function PicklistDialog({
   // prints. A pre-staged (ready) row is neither: its Print only releases.
   const purchasing = isPurchasing(rows, running);
   const busy = isBusy(rows, running);
+  // A waiting row shows its seconds since Print: tick while one waits, so a
+  // long wait never looks frozen (3-12: "0/26" for 75 s without a sign).
+  const waitStart = React.useRef<Record<string, number>>({});
+  const [now, setNow] = React.useState(() => Date.now());
+  const waiting = Object.values(rows).some(
+    (state) => state.phase === "confirming",
+  );
+  React.useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [waiting]);
   // Leaving the page mid-wait unmounts the popup: stop its printer polls.
   // Made in the effect, not at render — StrictMode's mount → unmount → mount
   // would otherwise hand every later poll an already aborted signal.
@@ -442,8 +460,12 @@ export function PicklistDialog({
   const totalLabels = labelCount(displayRows.flatMap((row) => row.targets));
   const queue = prestageOn ? prestageQueue(displayRows, rows) : [];
 
-  const setRow = (key: string, state: RowState) =>
+  const setRow = (key: string, state: RowState) => {
+    // When the row started waiting for the printer: its elapsed seconds.
+    if (state.phase !== "confirming") delete waitStart.current[key];
+    else waitStart.current[key] ??= Date.now();
     setRows((current) => ({ ...current, [key]: state }));
+  };
   // Back to no state of its own: a batch found again shows the ERP's view.
   const clearRow = (key: string) =>
     setRows((current) =>
@@ -622,7 +644,7 @@ export function PicklistDialog({
             progressRef.current[key] = progress;
             setRow(key, {
               phase: "buying",
-              progress: { ...progress, total: ids.length },
+              progress: { ...progress, total: ids.length, ids },
             });
           },
         },
@@ -952,6 +974,7 @@ export function PicklistDialog({
       ]
         .filter((shipment) => shipment.own)
         .map((shipment) => shipment.id),
+      summaryLine,
     );
     onOpenChange(false);
   };
@@ -1043,12 +1066,29 @@ export function PicklistDialog({
             <Loader2 className="h-3.5 w-3.5 animate-spin" /> Picking…
           </span>
         );
-      case "buying":
+      case "buying": {
+        // Labels (boxes), like the row's total; the tooltip names the orders.
+        // A Retry buys only part of the row: count over what it buys.
+        const buying =
+          state.progress &&
+          buyingCount(
+            state.progress.ids
+              ? targets.filter((t) => state.progress?.ids?.includes(t.id))
+              : targets,
+            state.progress,
+          );
         return (
-          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+          <span
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums"
+            title={
+              buying
+                ? `${buying.orders} order${buying.orders === 1 ? "" : "s"} · ${buying.labels} label${buying.labels === 1 ? "" : "s"} to buy`
+                : undefined
+            }
+          >
             <Loader2 className="h-3.5 w-3.5 animate-spin" /> Buying…
-            {state.progress &&
-              ` ${state.progress.bought.length + state.progress.failedIds.length}/${state.progress.total}`}
+            {buying &&
+              ` ${buying.done}/${buying.labels} label${buying.labels === 1 ? "" : "s"}`}
             {state.progress && state.progress.failedIds.length > 0 && (
               <span className="text-red-700">
                 · {state.progress.failedIds.length} failed
@@ -1056,6 +1096,7 @@ export function PicklistDialog({
             )}
           </span>
         );
+      }
       case "ready": {
         const latest = snapshots[state.batch];
         const current = reconcileRow(state, latest);
@@ -1068,6 +1109,7 @@ export function PicklistDialog({
         // in sight until they are bought or printed without on purpose.
         const missing = unboughtLabels(current, targets);
         const unknown = statusUnknown.includes(state.batch);
+        const badge = readyBadge(count);
         return (
           <span className="inline-flex items-center gap-2">
             {missing && (
@@ -1078,12 +1120,24 @@ export function PicklistDialog({
                 {missing.labels} not bought
               </span>
             )}
-            <span
-              className="inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700"
-              title="Bought and held in the ERP — nothing printed yet"
-            >
-              <Layers className="h-3.5 w-3.5" /> Ready
-            </span>
+            {badge.kind === "ready" ? (
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700"
+                title="Bought, every label attached and held in the ERP — nothing printed yet"
+              >
+                <Layers className="h-3.5 w-3.5" /> Ready
+              </span>
+            ) : (
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600 tabular-nums"
+                title="Bought; the ERP is still attaching label files. Print now waits for them before the stack goes to the printer."
+              >
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                {badge.kind === "preparing"
+                  ? `Preparing ${badge.attached}/${badge.labels}`
+                  : "Bought"}
+              </span>
+            )}
             {allowRetry && missing && (
               <Button
                 variant="outline"
@@ -1115,13 +1169,23 @@ export function PicklistDialog({
           </span>
         );
       }
-      case "confirming":
+      case "confirming": {
+        const started = waitStart.current[key];
+        const note =
+          started !== undefined
+            ? waitingNote(state.confirmedLabels, state.labels, now - started)
+            : null;
         return (
-          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+          <span
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums"
+            title="Sent to the ERP. The count rises once PrintNode reports the stack's print jobs done; a big stack is confirmed in one go."
+          >
             <Loader2 className="h-3.5 w-3.5 animate-spin" /> Waiting for
             printer… {state.confirmedLabels}/{state.labels}
+            {note && <span className="text-muted-foreground/80">· {note}</span>}
           </span>
         );
+      }
       case "printed": {
         const printed = (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
@@ -1431,6 +1495,15 @@ export function PicklistDialog({
     (total, [, entry]) => total + skippedCount(entry.labels),
     0,
   );
+  // The run in one line, shown once every row is ticked and handed to the
+  // closing toast, so "All picked & labeled" ends with what came out.
+  const summaryLine = runSummaryText(
+    runSummary(
+      rows,
+      displayRows.filter((row) => row.targets.length > 0).map((row) => row.key),
+      { orders: shipments.length, labels: totalLabels, skippedLabels: skippedTotal },
+    ),
+  );
 
   return (
     <Dialog
@@ -1698,6 +1771,15 @@ export function PicklistDialog({
             <Button size="sm" onClick={() => finishClose(closeIntent)}>
               Close anyway
             </Button>
+          </div>
+        )}
+
+        {allConfirmed && !busy && (
+          <div
+            role="status"
+            className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900 tabular-nums"
+          >
+            {summaryLine}
           </div>
         )}
 

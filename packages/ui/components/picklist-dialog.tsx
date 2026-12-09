@@ -92,6 +92,7 @@ import {
   runSummaryText,
   printerStage,
   trackWaitStart,
+  reprintSnapshot,
   readyPrint,
   readyRows,
   reconcileRow,
@@ -189,6 +190,7 @@ export function PicklistDialog({
   onConfirmAll,
   onOpenLabels,
   prestage = false,
+  autoStartPrestage = false,
   onReleasePrintBatch,
   onPrintBatchStatus,
   recoveredPreload = null,
@@ -231,6 +233,10 @@ export function PicklistDialog({
   // or without the two callbacks below — the popup is exactly the one-click
   // Print popup it always was.
   prestage?: boolean;
+  // Opened from the page's "Pre-stage today's labels now?" button: that click
+  // is the go-ahead, so the run starts as soon as the popup has its rows (the
+  // same run as its own "Pre-stage labels"). Once per opening.
+  autoStartPrestage?: boolean;
   // A ready row's Print: release its pre-staged batch. Resolves true once the
   // ERP took the release, false when it did not (the page said why, and the
   // row stays ready). fallback: what to tell the operator about the ERP's
@@ -762,6 +768,21 @@ export function PicklistDialog({
     setStopping(true);
   };
 
+  // autoStartPrestage: the page's button was the click; start the run once
+  // the rows are there, once per opening (StrictMode runs effects twice).
+  const autoStarted = React.useRef(false);
+  React.useEffect(() => {
+    if (!open) autoStarted.current = false;
+  }, [open]);
+  React.useEffect(() => {
+    if (!open || !autoStartPrestage || !prestageOn || autoStarted.current) return;
+    if (queue.length === 0 || purchasing) return;
+    autoStarted.current = true;
+    void startRun();
+    // startRun reads this render's queue; the guards above are what matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, autoStartPrestage, prestageOn, queue.length, purchasing]);
+
   // One fresh status of a batch, right before Print or Retry decides on it
   // (freshSnapshot): the last poll may be minutes old, or paused. What the
   // ERP said is kept for the row's count; when it fails or is slow, the last
@@ -912,6 +933,14 @@ export function PicklistDialog({
   ) => {
     const batch = failure.printBatch;
     if (!batch || !onRetryPrintBatch) return;
+    // Followed again: the last snapshot said Failed, which keeps the batch
+    // out of the poll, and its poll may have paused meanwhile.
+    resume(batch);
+    setSnapshots((current) =>
+      current[batch]
+        ? { ...current, [batch]: reprintSnapshot(current[batch]) as BatchSnapshot }
+        : current,
+    );
     const { unconfirmedIds } = failure;
     const progress = (printed: string[]) =>
       setRow(key, {
@@ -1541,7 +1570,7 @@ export function PicklistDialog({
   const summaryLine = runSummaryText(
     runSummary(
       rows,
-      displayRows.filter((row) => row.targets.length > 0).map((row) => row.key),
+      displayRows.filter((row) => row.targets.length > 0),
       { orders: shipments.length, labels: totalLabels, skippedLabels: skippedTotal },
     ),
   );

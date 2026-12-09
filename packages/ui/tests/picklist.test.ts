@@ -44,6 +44,8 @@ import {
   runSummaryText,
   printerStage,
   trackWaitStart,
+  shouldSuggestPrestage,
+  reprintSnapshot,
   readyIds,
   readyPrint,
   readyRows,
@@ -1784,9 +1786,35 @@ describe("runSummary", () => {
     },
   };
 
-  it("adds up the labels printed, the rows that failed and those never printed", () => {
+  const rows = ["a", "b", "c", "d"].map((key) => ({
+    key,
+    targets: [summary(`${key}_1`, "DHL", "#1", 1)],
+  }));
+  rows[2] = {
+    key: "c",
+    targets: [summary("shp_1", "DHL", "#1", 1), summary("shp_2", "DHL", "#2", 2)],
+  };
+
+  it("counts what a red row printed before it failed", () => {
+    // Review 9-12: a partly printed red row counted 0 labels printed.
     expect(
-      runSummary(states, ["a", "b", "c", "d"], {
+      runSummary(states, rows, { orders: 33, labels: 35, skippedLabels: 0 }),
+    ).toMatchObject({ printedLabels: 32, failedRows: 1 });
+  });
+
+  it("counts nothing printed for a red row whose purchases all failed", () => {
+    const failed: Record<string, RowState> = {
+      c: { ...(states.c as Extract<RowState, { phase: "failed" }>), retryIds: ["shp_1", "shp_2"], unconfirmedIds: [] },
+    };
+    expect(
+      runSummary(failed, [rows[2]], { orders: 2, labels: 3, skippedLabels: 0 }),
+    ).toMatchObject({ printedLabels: 0, failedRows: 1 });
+  });
+
+  it("adds up the labels printed, the rows that failed and those never printed", () => {
+    const c = { key: "c", targets: [summary("shp_1", "DHL", "#1", 1)] };
+    expect(
+      runSummary(states, [rows[0], rows[1], c, rows[3]], {
         orders: 33,
         labels: 34,
         skippedLabels: 1,
@@ -1805,8 +1833,59 @@ describe("runSummary", () => {
 
   it("only counts the rows that have labels", () => {
     expect(
-      runSummary(states, ["a"], { orders: 2, labels: 26, skippedLabels: 0 }),
+      runSummary(states, [rows[0]], { orders: 2, labels: 26, skippedLabels: 0 }),
     ).toMatchObject({ rows: 1, failedRows: 0, notPrintedRows: 0 });
+  });
+});
+
+describe("shouldSuggestPrestage", () => {
+  const base = {
+    prestageEnabled: true,
+    isTodayView: true,
+    needsAttention: 0,
+    today: 33,
+    visible: 33,
+    selected: 0,
+    busy: false,
+  };
+
+  it("suggests pre-staging once no address waits and today's orders are all on the page", () => {
+    expect(shouldSuggestPrestage(base)).toBe(true);
+  });
+
+  it("stays away while an address still needs attention or before the count is known", () => {
+    expect(shouldSuggestPrestage({ ...base, needsAttention: 1 })).toBe(false);
+    expect(shouldSuggestPrestage({ ...base, needsAttention: undefined })).toBe(false);
+    expect(shouldSuggestPrestage({ ...base, today: undefined })).toBe(false);
+  });
+
+  it("stays away with nothing for today, off the Today view, or with pre-staging off", () => {
+    expect(shouldSuggestPrestage({ ...base, today: 0, visible: 0 })).toBe(false);
+    expect(shouldSuggestPrestage({ ...base, isTodayView: false })).toBe(false);
+    expect(shouldSuggestPrestage({ ...base, prestageEnabled: false })).toBe(false);
+  });
+
+  it("stays away when the page does not hold every order of today", () => {
+    // Its button runs Pick & Print over the page: never over part of today.
+    expect(shouldSuggestPrestage({ ...base, visible: 25 })).toBe(false);
+  });
+
+  it("stays away while rows are selected or a bulk action runs", () => {
+    expect(shouldSuggestPrestage({ ...base, selected: 3 })).toBe(false);
+    expect(shouldSuggestPrestage({ ...base, busy: true })).toBe(false);
+  });
+});
+
+describe("reprintSnapshot", () => {
+  it("puts a failed batch back on its way, so Print again is followed", () => {
+    // Review 9-12: a Failed snapshot kept the re-sent batch out of the poll.
+    expect(reprintSnapshot(snapshot("KPB-1", "Failed", [["shp_1", true]]))).toEqual(
+      snapshot("KPB-1", "Queued", [["shp_1", true]]),
+    );
+  });
+
+  it("leaves an unknown batch unknown", () => {
+    expect(reprintSnapshot(undefined)).toBeUndefined();
   });
 });
 

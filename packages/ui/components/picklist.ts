@@ -1260,7 +1260,7 @@ export const buyingCount = (
 ): { done: number; labels: number; orders: number } => {
   const tried = new Set([...progress.bought, ...progress.failedIds]);
   const onRow = targets.filter((target) => tried.has(target.id));
-  const elsewhere = [...tried].filter(
+  const elsewhere = Array.from(tried).filter(
     (id) => !targets.some((target) => target.id === id),
   );
   return {
@@ -1324,28 +1324,81 @@ export interface RunSummary {
   rows: number;
 }
 
+// A red row counts what it is known to have printed: its labels minus the
+// purchases to retry and the labels the printer never confirmed.
+const failedRowPrinted = (
+  state: Extract<RowState, { phase: "failed" }>,
+  targets: ShipmentSummary[],
+): number =>
+  labelCount(
+    targets.filter(
+      (target) =>
+        !state.retryIds.includes(target.id) &&
+        !state.unconfirmedIds.includes(target.id),
+    ),
+  );
+
 export const runSummary = (
   states: Record<string, RowState>,
-  rowKeys: string[],
+  rows: Array<{ key: string; targets: ShipmentSummary[] }>,
   totals: { orders: number; labels: number; skippedLabels: number },
 ): RunSummary => {
-  const phases = rowKeys.map((key) => states[key]);
-  const printed = phases.filter(
-    (state): state is Extract<RowState, { phase: "printed" }> =>
-      state?.phase === "printed",
-  );
-  const failedRows = phases.filter((state) => state?.phase === "failed").length;
+  let printedLabels = 0;
+  let printedRows = 0;
+  let failedRows = 0;
+  for (const { key, targets } of rows) {
+    const state = states[key];
+    if (state?.phase === "printed") {
+      printedRows += 1;
+      printedLabels += state.labels;
+    } else if (state?.phase === "failed") {
+      failedRows += 1;
+      printedLabels += failedRowPrinted(state, targets);
+    }
+  }
   return {
     orders: totals.orders,
     labels: totals.labels,
-    printedLabels: printed.reduce((total, state) => total + state.labels, 0),
-    printedRows: printed.length,
+    printedLabels,
+    printedRows,
     failedRows,
-    notPrintedRows: rowKeys.length - printed.length - failedRows,
+    notPrintedRows: rows.length - printedRows - failedRows,
     skippedLabels: totals.skippedLabels,
-    rows: rowKeys.length,
+    rows: rows.length,
   };
 };
+
+// The Shipments page's "Pre-stage today's labels now?" banner: on the Today
+// view, once no address waits for a decision (Needs Attention 0) and today's
+// orders are all on the page — its button runs Pick & Print over the page,
+// never over part of today. Nothing selected, no bulk action running, and
+// pre-staging switched on. Unknown counts never suggest anything. It only
+// suggests: the purchase starts with the operator's click.
+export const shouldSuggestPrestage = (view: {
+  prestageEnabled: boolean;
+  isTodayView: boolean;
+  needsAttention: number | null | undefined;
+  today: number | null | undefined;
+  visible: number;
+  selected: number;
+  busy: boolean;
+}): boolean =>
+  view.prestageEnabled &&
+  view.isTodayView &&
+  view.needsAttention === 0 &&
+  typeof view.today === "number" &&
+  view.today > 0 &&
+  view.visible === view.today &&
+  view.selected === 0 &&
+  !view.busy;
+
+// Print again on a batch the ERP reported Failed: the last snapshot says
+// Failed, which keeps the batch out of the poll (batchesToPoll) — the re-sent
+// batch is on its way again until the ERP says otherwise.
+export const reprintSnapshot = (
+  snapshot: BatchSnapshot | undefined,
+): BatchSnapshot | undefined =>
+  snapshot ? { ...snapshot, status: "Queued" } : snapshot;
 
 const plural = (count: number, noun: string) =>
   `${count} ${noun}${count === 1 ? "" : "s"}`;

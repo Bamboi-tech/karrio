@@ -335,6 +335,9 @@ export function PicklistDialog({
   React.useEffect(() => {
     const controller = new AbortController();
     abortRef.current = controller;
+    // StrictMode's simulated unmount raised the stop flag; the (re)mount is
+    // live again, or an auto-started run would stop after its first row.
+    stopRef.current = false;
     const stops = retryStops.current;
     return () => {
       controller.abort();
@@ -724,8 +727,13 @@ export function PicklistDialog({
 
   // "Pre-stage labels": every untouched row, in display order, one after the
   // other. Starts only from the button, never by itself.
+  // One run at a time, also across renders: a click handled by an older
+  // render (purchasing still false there) must not start a second loop over
+  // the same rows — two batches, every purchase tried twice.
+  const runningRef = React.useRef(false);
   const startRun = async () => {
-    if (purchasing || queue.length === 0) return;
+    if (runningRef.current || purchasing || queue.length === 0) return;
+    runningRef.current = true;
     stopRef.current = false;
     setStopping(false);
     setRunNote(null);
@@ -757,6 +765,7 @@ export function PicklistDialog({
         if (outcome !== "ready" && outcome !== "unheld") break;
       }
     } finally {
+      runningRef.current = false;
       setRows((current) => unqueueRows(current));
       setRunning(false);
       setStopping(false);
@@ -1570,7 +1579,12 @@ export function PicklistDialog({
   const summaryLine = runSummaryText(
     runSummary(
       rows,
-      displayRows.filter((row) => row.targets.length > 0),
+      displayRows
+        .filter((row) => row.targets.length > 0)
+        .map((row) => ({
+          ...row,
+          skippedIds: (skipped[row.key]?.labels ?? []).map((label) => label.id),
+        })),
       { orders: shipments.length, labels: totalLabels, skippedLabels: skippedTotal },
     ),
   );

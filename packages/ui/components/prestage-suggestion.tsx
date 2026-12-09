@@ -26,7 +26,10 @@ export function PrestageSuggestion({
     >
       <Layers className="h-4 w-4 shrink-0" />
       <span className="flex-1">
-        <span className="font-medium">No addresses to fix. Pre-stage today&apos;s labels now?</span>{" "}
+        <span className="font-medium">
+          Needs Attention is empty and no order of today has an ERP error.
+          Pre-stage today&apos;s labels now?
+        </span>{" "}
         <span className="text-sky-800">
           {orders} order{orders === 1 ? "" : "s"}: the labels are bought row by
           row while you pick; nothing prints until you press a row&apos;s Print.

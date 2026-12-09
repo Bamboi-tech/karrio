@@ -119,6 +119,7 @@ import type {
 } from "@karrio/ui/components/picklist-dialog";
 import {
   awaitPrintConfirmation,
+  hasErpError,
   prestagedEarlier,
   prestageUnavailable,
   retrying,
@@ -1208,7 +1209,9 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
   // orders on the page, with "Pre-stage labels" started by that click.
   const [autoPrestage, setAutoPrestage] = React.useState(false);
   const prestageToday = () => {
-    const today = visibleShipments.map(({ node: shipment }) => shipment);
+    const today = visibleShipments
+      .map(({ node: shipment }) => shipment)
+      .filter((shipment) => !hasErpError(shipment));
     picklistRowsRef.current = today;
     setAutoPrestage(true);
     setRecoveredPreload(null);
@@ -2053,7 +2056,7 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
         </div>}
 
       <PrestageSuggestion
-        view={{ prestageEnabled: prestageEnabled && isEnabled("btn_buy_label_dashboard"), isTodayView, needsAttention: reviewCount, today: todayCount, visible: visibleShipments.length, selected: selection.length, busy: bulkAction !== null || picklistShipments !== null }}
+        view={{ prestageEnabled: prestageEnabled && isEnabled("btn_buy_label_dashboard"), isTodayView, erpErrors: visibleShipments.filter(({ node }) => hasErpError(node)).length, needsAttention: reviewCount, today: todayCount, visible: visibleShipments.length, selected: selection.length, busy: bulkAction !== null || picklistShipments !== null }}
         onStart={prestageToday}
       />
       {Object.keys(bulkRows).length > 0 && (

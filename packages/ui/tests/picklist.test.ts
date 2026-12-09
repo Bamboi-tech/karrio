@@ -45,6 +45,7 @@ import {
   printerStage,
   trackWaitStart,
   shouldSuggestPrestage,
+  hasErpError,
   reprintSnapshot,
   readyIds,
   readyPrint,
@@ -1802,6 +1803,13 @@ describe("runSummary", () => {
     ).toMatchObject({ printedLabels: 32, failedRows: 1 });
   });
 
+  it("does not count a red row's labels the ERP skipped", () => {
+    const withSkip = { ...rows[2], skippedIds: ["shp_2"] };
+    expect(
+      runSummary(states, [withSkip], { orders: 2, labels: 3, skippedLabels: 2 }),
+    ).toMatchObject({ printedLabels: 0, failedRows: 1, skippedLabels: 2 });
+  });
+
   it("counts nothing printed for a red row whose purchases all failed", () => {
     const failed: Record<string, RowState> = {
       c: { ...(states.c as Extract<RowState, { phase: "failed" }>), retryIds: ["shp_1", "shp_2"], unconfirmedIds: [] },
@@ -1842,6 +1850,7 @@ describe("shouldSuggestPrestage", () => {
   const base = {
     prestageEnabled: true,
     isTodayView: true,
+    erpErrors: 0,
     needsAttention: 0,
     today: 33,
     visible: 33,
@@ -1870,9 +1879,25 @@ describe("shouldSuggestPrestage", () => {
     expect(shouldSuggestPrestage({ ...base, visible: 25 })).toBe(false);
   });
 
+  it("stays away while a row of today has an ERP error", () => {
+    // Review 9-12: an "Address Error" row is not in Needs Attention, and a
+    // run breaks off at it.
+    expect(shouldSuggestPrestage({ ...base, erpErrors: 1 })).toBe(false);
+  });
+
   it("stays away while rows are selected or a bulk action runs", () => {
     expect(shouldSuggestPrestage({ ...base, selected: 3 })).toBe(false);
     expect(shouldSuggestPrestage({ ...base, busy: true })).toBe(false);
+  });
+});
+
+describe("hasErpError", () => {
+  it("is true for the ERP's Error and Address Error, nothing else", () => {
+    expect(hasErpError({ metadata: { erp_status: "Address Error" } })).toBe(true);
+    expect(hasErpError({ metadata: { erp_status: "Error" } })).toBe(true);
+    expect(hasErpError({ metadata: { erp_status: "Synced" } })).toBe(false);
+    expect(hasErpError({ metadata: null })).toBe(false);
+    expect(hasErpError({})).toBe(false);
   });
 });
 

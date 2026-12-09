@@ -1326,34 +1326,37 @@ export interface RunSummary {
 
 // A red row counts what it is known to have printed: its labels minus the
 // purchases to retry and the labels the printer never confirmed.
+// Labels the ERP skipped (skippedIds) did not come out either.
 const failedRowPrinted = (
   state: Extract<RowState, { phase: "failed" }>,
   targets: ShipmentSummary[],
+  skippedIds: string[] = [],
 ): number =>
   labelCount(
     targets.filter(
       (target) =>
         !state.retryIds.includes(target.id) &&
-        !state.unconfirmedIds.includes(target.id),
+        !state.unconfirmedIds.includes(target.id) &&
+        !skippedIds.includes(target.id),
     ),
   );
 
 export const runSummary = (
   states: Record<string, RowState>,
-  rows: Array<{ key: string; targets: ShipmentSummary[] }>,
+  rows: Array<{ key: string; targets: ShipmentSummary[]; skippedIds?: string[] }>,
   totals: { orders: number; labels: number; skippedLabels: number },
 ): RunSummary => {
   let printedLabels = 0;
   let printedRows = 0;
   let failedRows = 0;
-  for (const { key, targets } of rows) {
+  for (const { key, targets, skippedIds } of rows) {
     const state = states[key];
     if (state?.phase === "printed") {
       printedRows += 1;
       printedLabels += state.labels;
     } else if (state?.phase === "failed") {
       failedRows += 1;
-      printedLabels += failedRowPrinted(state, targets);
+      printedLabels += failedRowPrinted(state, targets, skippedIds);
     }
   }
   return {
@@ -1377,6 +1380,9 @@ export const runSummary = (
 export const shouldSuggestPrestage = (view: {
   prestageEnabled: boolean;
   isTodayView: boolean;
+  // Rows of today whose mirrored erp_status is an ERP error (hasErpError):
+  // not in Needs Attention, and a run breaks off at them.
+  erpErrors: number;
   needsAttention: number | null | undefined;
   today: number | null | undefined;
   visible: number;
@@ -1386,11 +1392,20 @@ export const shouldSuggestPrestage = (view: {
   view.prestageEnabled &&
   view.isTodayView &&
   view.needsAttention === 0 &&
+  view.erpErrors === 0 &&
   typeof view.today === "number" &&
   view.today > 0 &&
   view.visible === view.today &&
   view.selected === 0 &&
   !view.busy;
+
+// The ERP statuses a row cannot be bought in: the address or the sync failed
+// in the ERP. Read from the mirrored erp_status on the shipment's metadata.
+const ERP_ERROR_STATUSES = ["Error", "Address Error"];
+export const hasErpError = (shipment: { metadata?: unknown }): boolean =>
+  ERP_ERROR_STATUSES.includes(
+    String(((shipment.metadata || {}) as Record<string, unknown>)["erp_status"] ?? ""),
+  );
 
 // Print again on a batch the ERP reported Failed: the last snapshot says
 // Failed, which keeps the batch out of the poll (batchesToPoll) — the re-sent

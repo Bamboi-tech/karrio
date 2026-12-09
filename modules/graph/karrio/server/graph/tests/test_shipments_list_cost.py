@@ -105,6 +105,9 @@ GET_SHIPMENT_BADGE_COUNTS = """
     today: shipments(filter: {warehouse_view: "today", first: 1}) { page_info { count } }
     hold: shipments(filter: {status: [draft], metadata_key: "shopify_hold", first: 1}) { page_info { count } }
     review: shipments(filter: {status: [draft], metadata_key: "address_review_required", first: 1}) { page_info { count } }
+    picked: shipments(filter: {status: [created, draft], warehouse_view: "picked", first: 1}) { page_info { count } }
+    shipped: shipments(filter: {status: [shipped, in_transit, out_for_delivery], first: 1}) { page_info { count } }
+    delivered: shipments(filter: {status: [delivered], first: 1}) { page_info { count } }
   }
 """
 GET_USER = """
@@ -528,9 +531,9 @@ class TestShipmentsListCost(ShipmentsListFixtures, GraphTestCase):
         queries = self.capture(
             lambda: self.post(GET_SHIPMENT_BADGE_COUNTS, "shipment_badge_counts")
         )
-        # Three aliases, three COUNT(*): no shipment row is fetched to answer
+        # Six aliases, six COUNT(*): no shipment row is fetched to answer
         # a request that only selects page_info.count.
-        self.assertEqual(len(queries), 3, [q["sql"][:200] for q in queries])
+        self.assertEqual(len(queries), 6, [q["sql"][:200] for q in queries])
         self.assertTrue(all("COUNT(" in q["sql"] for q in queries))
         response = self.post(GET_SHIPMENT_BADGE_COUNTS, "shipment_badge_counts")
         self.assertDictEqual(
@@ -540,6 +543,12 @@ class TestShipmentsListCost(ShipmentsListFixtures, GraphTestCase):
                     "today": {"page_info": {"count": 5}},
                     "hold": {"page_info": {"count": 3}},
                     "review": {"page_info": {"count": 2}},
+                    # 40 rows cycle through STATUSES (8 long): 5 created,
+                    # 5 shipped + 5 in_transit, 5 delivered. No draft is
+                    # mirrored as Picked, so Picked counts the labels only.
+                    "picked": {"page_info": {"count": 5}},
+                    "shipped": {"page_info": {"count": 10}},
+                    "delivered": {"page_info": {"count": 5}},
                 }
             },
         )

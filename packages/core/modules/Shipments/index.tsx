@@ -996,6 +996,13 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
   const holdBadgeLabel = holdCount == null ? undefined : `${holdCount}`;
   const reviewCount = badgeCounts.data?.review.page_info.count;
   const reviewBadgeLabel = reviewCount == null ? undefined : `${reviewCount}`;
+  // The pipeline cards after the print run. They had no count because the
+  // consolidated badge query only covered the three worklists; it now
+  // counts these with the same filters the cards query.
+  const countBadge = (count?: number) => (count == null ? undefined : `${count}`);
+  const pickedBadge = countBadge(badgeCounts.data?.picked?.page_info.count);
+  const shippedBadge = countBadge(badgeCounts.data?.shipped?.page_info.count);
+  const deliveredBadge = countBadge(badgeCounts.data?.delivered?.page_info.count);
 
   // The cards follow the shipment lifecycle left-to-right: fix addresses
   // (Needs Attention) → clean drafts (Complete) → parked drafts (On hold) →
@@ -1072,16 +1079,19 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
       // the card shows (it used to count every draft, then hide most).
       label: "Picked",
       value: ["created", "draft", PICKED_SENTINEL],
+      badge: pickedBadge,
       hint: "Labeled, waiting for the carrier",
     },
     {
       label: "Shipped",
       value: ["shipped", "in_transit", "out_for_delivery"],
+      badge: shippedBadge,
       hint: "On the road",
     },
     {
       label: "Delivered",
       value: ["delivered"],
+      badge: deliveredBadge,
     },
     // The three buckets below are where shipments end up when they leave
     // the line — the timeline draws them on a branch under the track.

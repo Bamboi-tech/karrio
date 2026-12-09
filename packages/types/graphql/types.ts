@@ -1219,6 +1219,9 @@ export interface shipment_badge_counts {
   today: shipment_badge_counts_shipments;
   hold: shipment_badge_counts_shipments;
   review: shipment_badge_counts_shipments;
+  picked: shipment_badge_counts_shipments;
+  shipped: shipment_badge_counts_shipments;
+  delivered: shipment_badge_counts_shipments;
 }
 
 

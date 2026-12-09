@@ -31,16 +31,46 @@ function words(value: string) {
     .filter(Boolean);
 }
 
-// The house number with its addition: "3D", "150 a", "38-A", "12 bis".
-// A letter word after a space only counts as addition when it is one letter
-// or bis/ter/quater, so "3 Rte de Beaune" has no addition.
+// A house number with its addition: "3D", "150 a", "38-A", "12-3", "12A-2",
+// "12 bis". A word after a space only counts as addition when it is one
+// letter or bis/ter/quater, so "3 Rte de Beaune" has no addition.
 const HOUSE_NUMBER =
-  /(?:^|[^\p{L}\p{N}])(\d+)(?:([\p{L}]{1,3})(?![\p{L}])|\s*[-/]?\s*([\p{L}]|bis|ter|quater)(?![\p{L}\p{N}]))?/iu;
+  /(?<![\p{L}\p{N}])(\d+)(\s+(?:bis|ter|quater|\p{L})(?![\p{L}\p{N}])|(?:\p{L}{1,3}(?!\p{L}))?(?:\s*[-/]\s*[\p{L}\p{N}]{1,4}(?![\p{L}\p{N}]))?)/giu;
 
-export function houseNumber(line: unknown) {
-  const match = text(line).match(HOUSE_NUMBER);
+// "2e Kosterstraat", "1ste Jan Steenstraat": a number in the street name.
+const ORDINAL = /^(?:e|ste|de|st|nd|rd|th|er|re|eme|ème)$/i;
+
+export type HouseNumber = {
+  number: string;
+  /** Addition without separators, lower case: "a", "3", "a2". */
+  addition: string;
+  /** As written, e.g. "12A-2" or "150 A". */
+  display: string;
+  /** The addition as written, e.g. "A-2". */
+  additionDisplay: string;
+};
+
+/**
+ * The house number of a street line: the last number group that is not an
+ * ordinal in the street name ("2e Kosterstraat 5 A" -> 5 A,
+ * "Laan 1940-1945 12" -> 12).
+ */
+export function houseNumber(line: unknown): HouseNumber | null {
+  const value = text(line);
+  const found = Array.from(value.matchAll(HOUSE_NUMBER)).filter((match) => {
+    const raw = match[2] || "";
+    const rest = value.slice((match.index ?? 0) + match[0].length);
+    return !(ORDINAL.test(raw) && /^\s+\p{L}{2,}/u.test(rest));
+  });
+  const match = found[found.length - 1];
   if (!match) return null;
-  return { number: match[1], addition: (match[2] || match[3] || "").toLowerCase() };
+  const additionDisplay = (match[2] || "").trim().replace(/^[-/]\s*/, "").toUpperCase();
+  return {
+    number: match[1],
+    addition: additionDisplay.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ""),
+    display: `${match[1]}${(match[2] || "").toUpperCase()}`,
+    additionDisplay,
+  };
 }
 
 // "rte" abbreviates "route", "str" abbreviates "strasse": same first letter
@@ -53,35 +83,50 @@ function abbreviates(short: string, long: string) {
 }
 
 export type DroppedAddressParts = {
-  addition?: { before: string; after: string };
+  /** The addition was removed ("12-3" -> "12") or changed ("13AH" -> "13H"). */
+  addition?: { before: string; after: string; from: string; to: string; removed: boolean };
   words: string[];
 };
 
+const lowerWords = (value: string) => words(value).map((w) => w.toLowerCase());
+
 /**
  * What the new address drops from the original street lines: a house number
- * addition ("3D" -> "3") and words no longer anywhere in the address
- * ("- Laschamps"). Abbreviations, case and punctuation do not count, and a
- * word moved to another field (line 2, city) is not dropped.
+ * addition ("3D" -> "3", "12-3" -> "12") and words no longer anywhere in the
+ * address ("- Laschamps"). Abbreviations, case and punctuation do not count,
+ * and a word moved to another field (line 2, city) is not dropped.
  */
 export function droppedAddressParts(original: Address, next: Address): DroppedAddressParts {
   const before = houseNumber(original.address_line1) || houseNumber(original.address_line2);
   const nextLines = STREET_FIELDS.map((field) => text(next[field])).join(" ");
   const after = houseNumber(next.address_line1) || houseNumber(next.address_line2);
+  // "Kerkstraat 12A" -> "Kerkstraat 12" + line 2 "A" keeps the addition.
+  const movedToLine2 =
+    !!before?.addition &&
+    !after?.addition &&
+    lowerWords(text(next.address_line2)).join("").includes(before.addition);
   const addition =
-    before?.addition && after?.number === before.number && !after.addition
+    before?.addition &&
+    after?.number === before.number &&
+    after.addition !== before.addition &&
+    !movedToLine2
       ? {
-          before: `${before.number}${before.addition.toUpperCase()}`,
-          after: after.number,
+          before: before.display,
+          after: after.display,
+          from: before.additionDisplay,
+          to: after.additionDisplay,
+          removed: !after.addition,
         }
       : undefined;
 
-  const kept = words([nextLines, text(next.city), text(next.state_code)].join(" ")).map((w) =>
-    w.toLowerCase(),
-  );
+  const kept = lowerWords([nextLines, text(next.city), text(next.state_code)].join(" "));
+  // Parts of the house number are reported as the addition, not as words.
+  const houseParts = addition ? lowerWords(before?.display || "") : [];
   const dropped = STREET_FIELDS.flatMap((field) => words(text(original[field])))
     .filter((word) => word.length > 1)
     .filter((word) => {
       const lower = word.toLowerCase();
+      if (houseParts.includes(lower)) return false;
       return !kept.some((k) => k === lower || abbreviates(k, lower) || abbreviates(lower, k));
     });
   return { addition, words: Array.from(new Set(dropped)) };
@@ -89,11 +134,19 @@ export function droppedAddressParts(original: Address, next: Address): DroppedAd
 
 export function droppedAddressWarning(original: Address, next: Address) {
   const { addition, words: lost } = droppedAddressParts(original, next);
-  const parts = [
-    addition && `the house number addition (${addition.before} becomes ${addition.after})`,
+  const removed = [
+    addition?.removed && `the house number addition (${addition.before} becomes ${addition.after})`,
     lost.length && `${lost.map((w) => `"${w}"`).join(", ")} from the street line`,
   ].filter(Boolean);
-  return parts.length ? `This removes ${parts.join(" and ")}. Check that nothing the carrier needs is lost.` : null;
+  const sentences = [
+    removed.length && `This removes ${removed.join(" and ")}.`,
+    addition &&
+      !addition.removed &&
+      `This changes the house number addition from ${addition.from} to ${addition.to} (${addition.before} becomes ${addition.after}).`,
+  ].filter(Boolean);
+  return sentences.length
+    ? `${sentences.join(" ")} Check that nothing the carrier needs is lost.`
+    : null;
 }
 
 export type AddressFieldChange = { field: string; label: string; before: string; after: string };

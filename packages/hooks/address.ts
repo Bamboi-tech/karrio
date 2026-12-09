@@ -125,17 +125,30 @@ export function useAddressReview(id?: string, enabled = false) {
 
 // Public PDOK Locatieserver (BAG) lookup for the address dialog; the caller
 // builds the URL (only Dutch postcode + house number) and parses the answer.
+// Waits until typing pauses, so not every keystroke is a request.
+const BAG_LOOKUP_DEBOUNCE_MS = 400;
+
 export function useBagLookup(url?: string | null) {
-  return useQuery<unknown>({
-    queryKey: ["bag-lookup", url],
+  const [settledUrl, setSettledUrl] = React.useState(url);
+  React.useEffect(() => {
+    const timer = setTimeout(() => setSettledUrl(url), BAG_LOOKUP_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [url]);
+  const pending = !!url && url !== settledUrl;
+  const query = useQuery<unknown>({
+    queryKey: ["bag-lookup", settledUrl],
     queryFn: async ({ signal }) => {
-      const response = await fetch(url as string, { signal });
+      const response = await fetch(settledUrl as string, { signal });
       if (!response.ok) throw new Error(`PDOK answered ${response.status}`);
       return response.json();
     },
-    enabled: !!url,
+    enabled: !!settledUrl && !pending,
     staleTime: 10 * 60 * 1000,
     retry: false,
     refetchOnWindowFocus: false,
   });
+  // While the URL settles, report loading rather than the previous answer.
+  return pending
+    ? { ...query, data: undefined, isFetching: true, isError: false }
+    : query;
 }

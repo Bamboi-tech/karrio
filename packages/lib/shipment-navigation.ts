@@ -39,22 +39,33 @@ export function shipmentsBackHref(rememberedQuery: string | null | undefined): s
 
 export const needsAttentionHref = () => `/shipments?${NEEDS_ATTENTION_QUERY}`;
 
-// The filter for "the next order in Needs Attention": the card's own
-// filter, two rows (one may be the shipment on screen, which is skipped).
-export const NEXT_IN_NEEDS_ATTENTION_FILTER = {
-  status: NEEDS_ATTENTION_STATUS,
-  metadata_key: NEEDS_ATTENTION_METADATA_KEY,
-  offset: 0,
-  first: 2,
-};
+// How many worklist rows "Next" looks at: the shipment on screen must be
+// in the window to know which row follows it. Needs Attention rarely holds
+// more than a few dozen rows.
+export const NEXT_WINDOW_SIZE = 50;
 
-// The first worklist row that is not the shipment on screen, or null when
-// the worklist holds nothing else.
+// The filter for "the next order in Needs Attention": the card's own
+// filter, in the order the board shows it (the operator's sort, if any).
+export function nextInNeedsAttentionFilter(orderBy?: string | null) {
+  return {
+    status: NEEDS_ATTENTION_STATUS,
+    metadata_key: NEEDS_ATTENTION_METADATA_KEY,
+    offset: 0,
+    first: NEXT_WINDOW_SIZE,
+    ...(orderBy ? { order_by: orderBy } : {}),
+  };
+}
+
+// The worklist row after the shipment on screen. When the shipment is not
+// in the list (just fixed, or a rebuilt draft that left the worklist) the
+// first row; when it is the last row, null: nothing follows it.
 export function nextInWorklist(
   ids: ReadonlyArray<string>,
   currentId: string,
 ): string | null {
-  return ids.find((id) => id && id !== currentId) ?? null;
+  const position = ids.indexOf(currentId);
+  if (position === -1) return ids[0] ?? null;
+  return ids[position + 1] ?? null;
 }
 
 // A draft still on the Needs Attention card: the ERP's review flag is

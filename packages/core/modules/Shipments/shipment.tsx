@@ -37,7 +37,7 @@ import {
 } from "lucide-react";
 import { ParcelDescription } from "@karrio/ui/components/parcel-description";
 import { ActivityTimeline } from "@karrio/ui/components/activity-timeline";
-import { useShipment, useShipmentMutation, useShipments } from "@karrio/hooks/shipment";
+import { useNextInNeedsAttention, useShipment, useShipmentMutation } from "@karrio/hooks/shipment";
 import { CarrierImage } from "@karrio/ui/core/components/carrier-image";
 import { RecentActivity } from "@karrio/ui/components/recent-activity";
 import { CopiableLink } from "@karrio/ui/components/copiable-link";
@@ -49,11 +49,9 @@ import { useNotifier } from "@karrio/ui/core/components/notifier";
 import { formatDateTime, formatRef, isNone, p } from "@karrio/lib";
 import {
   LAST_SHIPMENTS_QUERY_KEY,
-  NEXT_IN_NEEDS_ATTENTION_FILTER,
   REBUILT_PARAM,
   isInNeedsAttention,
   needsAttentionHref,
-  nextInWorklist,
   searchWithout,
   shipmentOrderLabel,
   shipmentsBackHref,
@@ -61,7 +59,6 @@ import {
 import { useLoader } from "@karrio/ui/core/components/loader";
 import { AppLink } from "@karrio/ui/core/components/app-link";
 import { DocumentUploadData } from "@karrio/types/rest/api";
-import type { ShipmentFilter } from "@karrio/types";
 import { useAPIMetadata } from "@karrio/hooks/api-metadata";
 import { Button } from "@karrio/ui/components/ui/button";
 import { Spinner } from "@karrio/ui/components/spinner";
@@ -194,24 +191,14 @@ export const ShipmentComponent = ({
   const arrivedFromRebuild =
     Boolean(rebuiltInSheet) || rebuiltPageId === entity_id || rebuiltParam;
 
-  // "Next in Needs Attention": the worklist's next order, fetched with the
-  // card's own filter (two rows, the one on screen is skipped). Only asked
-  // for when the page is in that worklist's context.
+  // "Next in Needs Attention": the worklist order after this one, in the
+  // board's sort. Only asked for when the page is in that worklist's context.
   const inWorklistContext =
     arrivedFromRebuild || (shipment ? isInNeedsAttention(shipment) : false);
-  const { query: worklist } = useShipments({
-    // The sentinel status is UI-only (stripped before the query).
-    ...(NEXT_IN_NEEDS_ATTENTION_FILTER as ShipmentFilter),
-    variant: "list",
-    cacheKey: "shipments-next-needs-attention",
-    isDisabled: !inWorklistContext,
-  });
-  const nextInNeedsAttention = inWorklistContext
-    ? nextInWorklist(
-        (worklist.data?.shipments.edges || []).map(({ node }) => node.id),
-        entity_id,
-      )
-    : null;
+  const nextInNeedsAttention = useNextInNeedsAttention(
+    entity_id,
+    inWorklistContext,
+  );
 
   // Following the ERP. Set the moment this page has reason to expect the
   // draft to be replaced: a saved correction is being validated

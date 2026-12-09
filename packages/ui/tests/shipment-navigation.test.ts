@@ -3,7 +3,7 @@ import { shipmentListFilter, shipmentQueryFilter } from '../../lib/shipment-list
 import {
   isInNeedsAttention,
   isReplacedDraft,
-  NEXT_IN_NEEDS_ATTENTION_FILTER,
+  nextInNeedsAttentionFilter,
   nextInWorklist,
   needsAttentionHref,
   rememberableShipmentsQuery,
@@ -71,16 +71,22 @@ describe('searchWithout', () => {
 });
 
 describe('nextInWorklist', () => {
-  it('skips the shipment on screen', () => {
-    expect(nextInWorklist(['shp_a', 'shp_b'], 'shp_a')).toBe('shp_b');
-    expect(nextInWorklist(['shp_a', 'shp_b'], 'shp_x')).toBe('shp_a');
+  const rows = ['shp_1', 'shp_2', 'shp_3'];
+  it('opens the row after the current one', () => {
+    expect(nextInWorklist(rows, 'shp_1')).toBe('shp_2');
+    expect(nextInWorklist(rows, 'shp_2')).toBe('shp_3');
   });
-  it('returns null when nothing else is waiting', () => {
-    expect(nextInWorklist(['shp_a'], 'shp_a')).toBeNull();
-    expect(nextInWorklist([], 'shp_a')).toBeNull();
+  it('returns null after the last row', () => {
+    expect(nextInWorklist(rows, 'shp_3')).toBeNull();
+    expect(nextInWorklist(['shp_1'], 'shp_1')).toBeNull();
+    expect(nextInWorklist([], 'shp_1')).toBeNull();
   });
-  it('asks the card filter for two rows', () => {
-    expect(NEXT_IN_NEEDS_ATTENTION_FILTER).toMatchObject({ status: ['draft', '_address_review'], metadata_key: 'address_review_required', first: 2 });
+  it('opens the first row when the current one is not in the list', () => {
+    expect(nextInWorklist(rows, 'shp_rebuilt')).toBe('shp_1');
+  });
+  it('asks the card filter for a window, in the board sort when set', () => {
+    expect(nextInNeedsAttentionFilter()).toEqual({ status: ['draft', '_address_review'], metadata_key: 'address_review_required', offset: 0, first: 50 });
+    expect(nextInNeedsAttentionFilter('-recipient')).toMatchObject({ order_by: '-recipient' });
   });
 });
 

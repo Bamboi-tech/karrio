@@ -42,7 +42,7 @@ import { CarrierImage } from "@karrio/ui/core/components/carrier-image";
 import { RecentActivity } from "@karrio/ui/components/recent-activity";
 import { CopiableLink } from "@karrio/ui/components/copiable-link";
 import { ShipmentMenu } from "@karrio/ui/components/shipment-menu";
-import { ReasonPromptDialog } from "@karrio/ui/components/reason-prompt-dialog";
+import { AddressConfirmDialog } from "@karrio/ui/components/address-confirm-dialog";
 import { useShipmentERPActions } from "@karrio/hooks/erp-actions";
 import { useBamboiFeatures } from "@karrio/hooks/bamboi-features";
 import { useNotifier } from "@karrio/ui/core/components/notifier";
@@ -926,15 +926,9 @@ export const ShipmentComponent = ({
                         )}
                     </div>
 
-                    <ReasonPromptDialog
+                    <AddressConfirmDialog
                       open={confirmAddressOpen}
                       onOpenChange={setConfirmAddressOpen}
-                      title="Address is correct"
-                      description="Overrules Google's hint for every order shipping to this address. Say how you verified it — the reason goes on the record. ERPNext re-checks the verdict, releases the order and rebuilds this shipment; you are taken to the new draft."
-                      fieldLabel="How was this address verified?"
-                      placeholder="e.g. called the customer, checked with the neighbour"
-                      confirmLabel="Confirm address"
-                      processingLabel="Confirming in ERPNext…"
                       onConfirm={confirmAddressCorrect}
                       isLoading={erpActions.confirmAddress.isLoading}
                     />

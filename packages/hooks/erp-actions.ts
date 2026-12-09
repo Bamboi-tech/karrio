@@ -435,6 +435,9 @@ export type PrintBatchDetail = {
     // before, or held by another unfinished batch). Absent from an ERP
     // that predates it.
     printed_elsewhere?: boolean;
+    // The batch already sent its label to PrintNode (printer not necessarily
+    // done). Absent from an ERP that predates it.
+    sent_to_printer?: boolean;
   }>;
   error?: string | null;
 };

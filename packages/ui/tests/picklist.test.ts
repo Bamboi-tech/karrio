@@ -42,6 +42,7 @@ import {
   waitingNote,
   runSummary,
   runSummaryText,
+  printerStage,
   readyIds,
   readyPrint,
   readyRows,
@@ -2236,6 +2237,72 @@ describe("readyIds", () => {
   });
 });
 
+describe("printerStage", () => {
+  const targets = [
+    summary("shp_1", "DHL", "#1", 2),
+    summary("shp_2", "DHL", "#2", 1),
+    summary("shp_3", "DHL", "#3", 1),
+  ];
+  const bought = ["shp_1", "shp_2", "shp_3"];
+  const printing = (sent: string[]): BatchSnapshot => ({
+    ...snapshot("KPB-1", "Printing", [
+      ["shp_1", true],
+      ["shp_2", true],
+      ["shp_3", true],
+    ]),
+    items: bought.map((id) => ({
+      karrio_shipment_id: id,
+      label_attached: true,
+      sent_to_printer: sent.includes(id),
+    })),
+  });
+
+  it("says the ERP is still collecting labels while the batch is queued", () => {
+    expect(
+      printerStage(snapshot("KPB-1", "Queued", [["shp_1", false]]), targets, bought),
+    ).toEqual({ kind: "collecting" });
+  });
+
+  it("counts the labels (boxes) already sent to the printer", () => {
+    expect(printerStage(printing(["shp_1"]), targets, bought)).toEqual({
+      kind: "sent",
+      sentLabels: 2,
+      labels: 4,
+    });
+  });
+
+  it("only counts what the row waits for", () => {
+    expect(printerStage(printing(["shp_1", "shp_3"]), targets, ["shp_3"])).toEqual({
+      kind: "sent",
+      sentLabels: 1,
+      labels: 1,
+    });
+  });
+
+  it("says nothing without a batch status, or from an ERP that does not send it", () => {
+    expect(printerStage(null, targets, bought)).toBeNull();
+    expect(printerStage(undefined, targets, bought)).toBeNull();
+    expect(
+      printerStage(
+        snapshot("KPB-1", "Printing", [["shp_1", true]]),
+        targets,
+        bought,
+      ),
+    ).toBeNull();
+    expect(printerStage(printing(bought), targets, bought)).toEqual({
+      kind: "sent",
+      sentLabels: 4,
+      labels: 4,
+    });
+  });
+
+  it("says nothing once the batch is done", () => {
+    expect(
+      printerStage({ ...printing(bought), status: "Printed" }, targets, bought),
+    ).toBeNull();
+  });
+});
+
 describe("batchesToPoll", () => {
   it("polls rows being bought and ready rows still missing labels — nothing else", () => {
     const states: Record<string, RowState> = {
@@ -2256,6 +2323,18 @@ describe("batchesToPoll", () => {
     };
 
     expect(batchesToPoll(states, snapshots)).toEqual(["KPB-1", "KPB-2", "KPB-4"]);
+  });
+
+  it("polls a row waiting for the printer while its batch is on its way", () => {
+    const states: Record<string, RowState> = {
+      a: { phase: "confirming", labels: 26, confirmedLabels: 0, batch: "KPB-1" },
+      b: { phase: "confirming", labels: 3, confirmedLabels: 0, batch: "KPB-2" },
+      c: { phase: "confirming", labels: 1, confirmedLabels: 0 },
+    };
+    const snapshots = {
+      "KPB-2": snapshot("KPB-2", "Printed", [["shp_1", true]]),
+    };
+    expect(batchesToPoll(states, snapshots)).toEqual(["KPB-1"]);
   });
 
   it("polls a previously pre-staged batch while it is open and incomplete, or on its way to the printer", () => {

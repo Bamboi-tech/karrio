@@ -642,7 +642,14 @@ export type RowState =
       progress?: PurchaseProgress & { total: number; ids?: string[] };
     }
   | ({ phase: "ready" } & PrestagedRow)
-  | { phase: "confirming"; labels: number; confirmedLabels: number }
+  | {
+      phase: "confirming";
+      labels: number;
+      confirmedLabels: number;
+      // The ERP print batch the row printed as, when it did: polled while
+      // the row waits, for "sent to the printer" (printerStage).
+      batch?: string | null;
+    }
   | { phase: "printed"; labels: number }
   | ({ phase: "failed"; printError?: string } & PrintFailure);
 
@@ -906,6 +913,9 @@ export interface BatchSnapshot {
     // the ERP from the shipment and that batch, not from the note. Absent
     // from an ERP that predates it.
     printed_elsewhere?: boolean;
+    // The batch already sent this item's label to PrintNode; the printer has
+    // not necessarily confirmed it. Absent from an ERP that predates it.
+    sent_to_printer?: boolean;
   }>;
 }
 
@@ -1337,6 +1347,40 @@ export const runSummaryText = (summary: RunSummary): string =>
     .filter(Boolean)
     .join(" · ");
 
+// Where a row's print batch stands while the row waits for the printer —
+// the ERP confirms the whole stack only after PrintNode reported every job
+// done (3-12: "0/26" for 75 s): still collecting labels (Queued), or labels
+// (boxes) of `wanted` already sent to the printer. Null when the batch's
+// status is unknown, done, or from an ERP that does not say what it sent.
+export type PrinterStage =
+  | { kind: "collecting" }
+  | { kind: "sent"; sentLabels: number; labels: number };
+
+export function printerStage(
+  snapshot: BatchSnapshot | null | undefined,
+  targets: ShipmentSummary[],
+  wanted: string[],
+): PrinterStage | null {
+  if (!snapshot) return null;
+  if (snapshot.status === "Queued") return { kind: "collecting" };
+  if (snapshot.status !== "Printing") return null;
+  const items = snapshot.items ?? [];
+  if (!items.some((item) => typeof item.sent_to_printer === "boolean")) {
+    return null;
+  }
+  const sent = new Set(
+    items
+      .filter((item) => item.sent_to_printer)
+      .map((item) => item.karrio_shipment_id),
+  );
+  const rowTargets = targets.filter((target) => wanted.includes(target.id));
+  return {
+    kind: "sent",
+    sentLabels: labelCount(rowTargets.filter((target) => sent.has(target.id))),
+    labels: labelCount(rowTargets),
+  };
+}
+
 // One status call covers every batch the ERP accepts in one request.
 const STATUS_MAX_BATCHES = 50;
 
@@ -1413,6 +1457,13 @@ export function batchesToPoll(
   const rows = Object.values(states).flatMap((state) => {
     if (state.phase === "buying") {
       return state.progress?.batch ? [state.progress.batch] : [];
+    }
+    if (state.phase === "confirming") {
+      // On its way to the printer: followed until the ERP says it is done.
+      const status = state.batch ? snapshots[state.batch]?.status : undefined;
+      return state.batch && status !== "Printed" && status !== "Failed"
+        ? [state.batch]
+        : [];
     }
     if (state.phase !== "ready") return [];
     return awaitsLabels(state, snapshots[state.batch]) ? [state.batch] : [];

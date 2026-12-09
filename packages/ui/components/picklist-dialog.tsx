@@ -90,6 +90,7 @@ import {
   waitingNote,
   runSummary,
   runSummaryText,
+  printerStage,
   readyPrint,
   readyRows,
   reconcileRow,
@@ -554,6 +555,7 @@ export function PicklistDialog({
       setRow(key, {
         phase: "confirming",
         ...progressLabels(targets, result.purchased, printed),
+        batch: result.printBatch ?? null,
       });
     progress([]);
     const watch = skipWatch(result.printBatch);
@@ -806,6 +808,7 @@ export function PicklistDialog({
     setRow(key, {
       phase: "confirming",
       ...progressLabels(targets, state.bought, []),
+      batch: state.batch,
     });
     const latest = await latestSnapshot(state.batch);
     const decision = readyPrint(state, latest, targets, { leaveOut });
@@ -829,6 +832,7 @@ export function PicklistDialog({
     setRow(key, {
       phase: "confirming",
       ...progressLabels(targets, row.bought, []),
+      batch: state.batch,
     });
     const released = await onReleasePrintBatch(
       state.batch,
@@ -910,6 +914,7 @@ export function PicklistDialog({
       setRow(key, {
         phase: "confirming",
         ...progressLabels(targets, unconfirmedIds, printed),
+        batch,
       });
     progress([]);
     try {
@@ -1175,6 +1180,19 @@ export function PicklistDialog({
           started !== undefined
             ? waitingNote(state.confirmedLabels, state.labels, now - started)
             : null;
+        // The batch's own view while the printer has not confirmed: still
+        // collecting labels, or how many already went to the printer.
+        const latest = state.batch ? snapshots[state.batch] : undefined;
+        const held = new Set(
+          (latest?.items ?? [])
+            .filter((item) => item.state !== "Skipped")
+            .map((item) => item.karrio_shipment_id),
+        );
+        const stage = printerStage(
+          latest,
+          targets,
+          targets.map((t) => t.id).filter((id) => held.has(id)),
+        );
         return (
           <span
             className="inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums"
@@ -1182,6 +1200,16 @@ export function PicklistDialog({
           >
             <Loader2 className="h-3.5 w-3.5 animate-spin" /> Waiting for
             printer… {state.confirmedLabels}/{state.labels}
+            {stage?.kind === "collecting" && (
+              <span className="text-muted-foreground/80">
+                · ERP collecting labels
+              </span>
+            )}
+            {stage?.kind === "sent" && (
+              <span className="text-sky-700">
+                · sent {stage.sentLabels}/{stage.labels}
+              </span>
+            )}
             {note && <span className="text-muted-foreground/80">· {note}</span>}
           </span>
         );

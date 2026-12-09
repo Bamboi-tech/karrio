@@ -6,7 +6,8 @@ From the 3-12 recording: rows read "Ready" while their Print still said 15/26 (~
 - "Buying… 16/26 labels" counts labels (boxes), the unit of the row's total and its Print, over what this purchase run buys (a Retry: only the missing ones); the tooltip names orders and labels (`buyingCount`). The 25 on 3-12 was the number of shipments in a 26-box row with a two-box order.
 - A row waiting for the printer shows its seconds since Print, and after 15 s without a confirmed label "the printer confirms the stack at once" (`waitingNote`). Cause, ERP side: `run_print_batch` waits for PrintNode's done on every job of the batch, then stamps `printed_at` per shipment and only then mirrors it to Karrio, so the popup's count jumps from 0 to N in one go. No poll change.
 - Once every row is ticked, a green line sums the run ("33 orders · 34/34 labels printed", plus failed rows, rows never printed, labels skipped; `runSummary`/`runSummaryText`) and the closing toast "Pick & Print run confirmed" carries it.
-- No server, relay or ERP change needed; no new dependency. Release order: none. Diagram: no flow change.
+- With karrio_shipping's `sent_to_printer` in `print_batch_status` (same ClickUp task), a waiting row that printed as an ERP batch also says "ERP collecting labels" (batch Queued) or "sent 26/26" (labels already handed to PrintNode); its batch is polled with the others (one status call every 5 s for all) until the ERP reports Printed or Failed (`printerStage`, `batchesToPoll`). Against an older ERP that part simply stays away.
+- No server or relay change (the status relay forwards the answer as is); no new dependency. Release order: none required; the "sent" count shows once the ERP half is live. Diagram: no flow change.
 - Not seen in a browser; helpers covered in `packages/ui/tests/picklist.test.ts`.
 
 # Pick & Print: why a label was skipped, in the popup — 2026-12-01 (CU-1248uf4aup8)

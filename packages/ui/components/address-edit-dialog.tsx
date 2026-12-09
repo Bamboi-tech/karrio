@@ -18,6 +18,8 @@ import {
   distinctAddressSuggestion,
 } from "@karrio/ui/components/address-suggestion";
 import { useAPIMetadata } from "@karrio/hooks/api-metadata";
+import { AddressChanges, AddressMapLinks } from "./address-changes";
+import { droppedAddressWarning } from "./address-compare";
 
 export interface AddressEditDialogProps {
   header?: string;
@@ -87,6 +89,22 @@ export const AddressEditDialog = ({
       setIsSubmitting(false);
     }
   };
+
+  // An unverified suggestion only fills the form; the person checks and saves it.
+  const fillSuggestion = () => {
+    const suggested = review.data?.suggested_address;
+    if (!suggested) return;
+    const filled = DELIVERY_FIELDS.reduce(
+      (next, field) =>
+        suggested[field] === undefined ? next : { ...next, [field]: suggested[field] },
+      currentAddress,
+    );
+    setCurrentAddress(filled);
+  };
+
+  const suggestionWarning = review.data?.suggested_address
+    ? droppedAddressWarning(address, { ...address, ...review.data.suggested_address })
+    : null;
 
   const handleFooterSubmit = async () => {
     if (formRef.current) {
@@ -193,6 +211,12 @@ export const AddressEditDialog = ({
                 showSubmitButton={false}
                 mode={mode}
               />
+              {reviewEnabled && (
+                <div className="mt-4 space-y-3">
+                  <AddressMapLinks address={currentAddress} />
+                  {edited && <AddressChanges original={address} next={currentAddress} />}
+                </div>
+              )}
             </div>
             {reviewEnabled && (
               <div>
@@ -224,6 +248,8 @@ export const AddressEditDialog = ({
                       busy={isSubmitting}
                       edited={edited}
                       onAccept={acceptSuggestion}
+                      onFill={fillSuggestion}
+                      warning={suggestionWarning}
                       onDismiss={() => setDismissed(true)}
                     />
                   )

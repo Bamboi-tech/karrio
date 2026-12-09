@@ -69,3 +69,38 @@ describe("Duplicate address proposals", () => {
     expect(distinctAddressSuggestion(current, { address_line2: "4 hoog" })).not.toBeNull();
   });
 });
+
+describe("Plain reasons and cosmetic differences", () => {
+  it("explains an identical suggestion in plain words instead of proposing it", () => {
+    const html = render({
+      review: { ...review, summary: "unconfirmed: street_number", suggested_address: { ...current } },
+    });
+    expect(html).toContain("Google cannot confirm the house number.");
+    expect(html).not.toContain(">Suggested address</h3>");
+  });
+  it("does not blame the street for punctuation or case only", () => {
+    const html = render({
+      review: { ...review, suggested_address: { ...current, address_line1: "GROTE MARKT, 1" } },
+    });
+    expect(html).not.toContain("The street or house number may be incorrect.");
+    expect(html).not.toContain("Use suggestion");
+  });
+});
+
+describe("Unverified suggestions", () => {
+  it("offers to fill the form, not to save", () => {
+    const html = render({ review: { ...review, can_use_suggestion: false }, onFill: () => {} });
+    expect(html).toContain("Fill in suggestion");
+    expect(html).not.toContain("Use suggestion");
+  });
+  it("offers no fill button for a verified suggestion", () => {
+    expect(render({ onFill: () => {} })).not.toContain("Fill in suggestion");
+  });
+});
+
+describe("Suggestion that removes part of the address", () => {
+  it("shows the warning next to the proposal", () => {
+    const html = render({ warning: 'This removes "Laschamps" from the street line.' });
+    expect(html).toContain("Laschamps");
+  });
+});

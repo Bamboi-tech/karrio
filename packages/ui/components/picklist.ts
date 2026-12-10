@@ -1350,12 +1350,41 @@ export const runSummary = (
   };
 };
 
+// Customers can cancel today's orders until 18:00, Amsterdam time (decision
+// 10-12): a label bought before then may pay for a parcel that never leaves.
+// The page's banner waits for it; the popup's own "Pre-stage labels" asks
+// first (EARLY_PRESTAGE_QUESTION). "HH:MM", 24 h.
+export const CUSTOMER_CANCEL_CUTOFF = "18:00";
+const WAREHOUSE_TIME_ZONE = "Europe/Amsterdam";
+
+// The warehouse's wall clock, "HH:MM" (24 h): never the browser's own zone,
+// so a laptop set to another zone does not move the cutoff.
+export const warehouseClock = (now: number): string => {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: WAREHOUSE_TIME_ZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((entry) => entry.type === type)?.value ?? "00";
+  return `${part("hour")}:${part("minute")}`;
+};
+
+// From midnight until the cutoff today's orders can still be cancelled.
+// Zero-padded "HH:MM" strings compare like the times they name.
+export const beforeCancelCutoff = (now: number): boolean =>
+  warehouseClock(now) < CUSTOMER_CANCEL_CUTOFF;
+
+export const EARLY_PRESTAGE_QUESTION = `Customers can still cancel until ${CUSTOMER_CANCEL_CUTOFF}. Buy labels now anyway?`;
+
 // The Shipments page's "Pre-stage today's labels now?" banner: on the Today
 // view, once no address waits for a decision (Needs Attention 0) and today's
 // orders are all on the page — its button runs Pick & Print over the page,
-// never over part of today. Nothing selected, no bulk action running, and
-// pre-staging switched on. Unknown counts never suggest anything. It only
-// suggests: the purchase starts with the operator's click.
+// never over part of today. Nothing selected, no bulk action running,
+// pre-staging switched on, and not before the customers' cancel cutoff.
+// Unknown counts never suggest anything. It only suggests: the purchase
+// starts with the operator's click.
 export const shouldSuggestPrestage = (view: {
   prestageEnabled: boolean;
   isTodayView: boolean;
@@ -1367,8 +1396,11 @@ export const shouldSuggestPrestage = (view: {
   visible: number;
   selected: number;
   busy: boolean;
+  // Date.now() of the render asking.
+  now: number;
 }): boolean =>
   view.prestageEnabled &&
+  !beforeCancelCutoff(view.now) &&
   view.isTodayView &&
   view.needsAttention === 0 &&
   view.erpErrors === 0 &&

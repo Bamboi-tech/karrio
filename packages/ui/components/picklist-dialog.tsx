@@ -44,8 +44,10 @@ import {
 //
 // With pre-staging on (btn_print_batch + btn_prestage_labels) the header's
 // "Pre-stage labels" buys every row up front, one after the other, into
-// pre-staged ERP print batches that print nothing yet; each row's Print then
-// only releases its batch, and the stack's labels come out in seconds. An
+// pre-staged ERP print batches that print nothing yet (before 18:00
+// Amsterdam, while customers can still cancel, only after a second click:
+// EarlyPrestageConfirm); each row's Print then only releases its batch,
+// and the stack's labels come out in seconds. An
 // order whose address was resolved late is on its stack like any other. The
 // run logic (order, Stop, Retry, what a release skips) lives in ./picklist
 // too.
@@ -64,6 +66,7 @@ import {
   autoPrintWhen,
   autoReleaseAt,
   batchesToPoll,
+  beforeCancelCutoff,
   buildPicklist,
   canPrintAgain,
   freshSnapshot,
@@ -130,6 +133,7 @@ import {
   SkuGroup,
   UnboughtLabels,
 } from "./picklist";
+import { EarlyPrestageConfirm } from "./prestage-suggestion";
 
 export {
   buildPicklist,
@@ -269,6 +273,9 @@ export function PicklistDialog({
   const [stopping, setStopping] = React.useState(false);
   const stopRef = React.useRef(false);
   const [runNote, setRunNote] = React.useState<string | null>(null);
+  // "Pre-stage labels" pressed before the customers' cancel cutoff: the run
+  // waits for the operator's second click (EarlyPrestageConfirm).
+  const [earlyAsk, setEarlyAsk] = React.useState(false);
   // Each pre-staged row's last progress report: names its batch even when
   // its purchase run breaks off (interruptedRow).
   const progressRef = React.useRef<Record<string, PurchaseProgress>>({});
@@ -356,6 +363,7 @@ export function PicklistDialog({
       setStall({});
       setStatusUnknown([]);
       setRunNote(null);
+      setEarlyAsk(false);
       setCloseIntent(null);
       setPrintConfirm(null);
       setSkipped({});
@@ -775,6 +783,21 @@ export function PicklistDialog({
     setStopping(true);
   };
 
+  // Before 18:00 Amsterdam customers can still cancel (decision 10-12):
+  // every start of a run — the header's button or the page's banner — asks
+  // first, so no label is bought early without a second click.
+  const requestRun = () => {
+    if (beforeCancelCutoff(Date.now())) {
+      setEarlyAsk(true);
+      return;
+    }
+    void startRun();
+  };
+  const confirmEarlyRun = () => {
+    setEarlyAsk(false);
+    void startRun();
+  };
+
   // autoStartPrestage: the page's button was the click; start the run once
   // the rows are there, once per opening (StrictMode runs effects twice).
   const autoStarted = React.useRef(false);
@@ -785,7 +808,7 @@ export function PicklistDialog({
     if (!open || !autoStartPrestage || !prestageOn || autoStarted.current) return;
     if (queue.length === 0 || purchasing) return;
     autoStarted.current = true;
-    void startRun();
+    requestRun();
     // startRun reads this render's queue; the guards above are what matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, autoStartPrestage, prestageOn, queue.length, purchasing]);
@@ -1627,7 +1650,7 @@ export function PicklistDialog({
                 size="sm"
                 disabled={purchasing || queue.length === 0}
                 title="Buys the labels of every row now, one row after the other, and holds them in the ERP. Nothing prints until you press a row's Print."
-                onClick={startRun}
+                onClick={requestRun}
               >
                 <Layers className="h-3.5 w-3.5 mr-1.5" />
                 Pre-stage labels
@@ -1643,6 +1666,14 @@ export function PicklistDialog({
               <span className="basis-full text-xs text-amber-800">{runNote}</span>
             )}
           </div>
+        )}
+
+        {prestageOn && earlyAsk && !running && (
+          <EarlyPrestageConfirm
+            disabled={purchasing || queue.length === 0}
+            onConfirm={confirmEarlyRun}
+            onCancel={() => setEarlyAsk(false)}
+          />
         )}
 
         {/* Labels the ERP left out of a printed row, with its own reason:

@@ -12,8 +12,11 @@ import {
   batchesToPoll,
   BatchSnapshot,
   buildPicklist,
+  beforeCancelCutoff,
   canPrintAgain,
   clockTime,
+  CUSTOMER_CANCEL_CUTOFF,
+  EARLY_PRESTAGE_QUESTION,
   freshSnapshot,
   heldCounts,
   interruptedRow,
@@ -67,6 +70,7 @@ import {
   skipWatcher,
   unboughtLabels,
   unqueueRows,
+  warehouseClock,
 } from "../components/picklist";
 
 // The ERP's Monta layout: one parcel per product unit, order lines riding on
@@ -1834,6 +1838,41 @@ describe("runSummary", () => {
   });
 });
 
+// 18:00 in Amsterdam is 17:00Z in winter (CET) and 16:00Z in summer (CEST).
+const WINTER_17_59 = Date.parse("2026-12-10T16:59:00Z");
+const WINTER_18_00 = Date.parse("2026-12-10T17:00:00Z");
+
+describe("the customers' cancel cutoff", () => {
+  it("is 18:00", () => {
+    expect(CUSTOMER_CANCEL_CUTOFF).toBe("18:00");
+  });
+
+  it("reads the Amsterdam wall clock, whatever zone the browser is in", () => {
+    expect(warehouseClock(WINTER_17_59)).toBe("17:59");
+    expect(warehouseClock(WINTER_18_00)).toBe("18:00");
+    expect(warehouseClock(Date.parse("2026-07-01T16:00:00Z"))).toBe("18:00");
+    expect(warehouseClock(Date.parse("2026-12-10T23:30:00Z"))).toBe("00:30");
+  });
+
+  it("holds until 18:00 Amsterdam, in winter and in summer", () => {
+    expect(beforeCancelCutoff(WINTER_17_59)).toBe(true);
+    expect(beforeCancelCutoff(WINTER_18_00)).toBe(false);
+    expect(beforeCancelCutoff(Date.parse("2026-12-10T22:59:00Z"))).toBe(false);
+    expect(beforeCancelCutoff(Date.parse("2026-07-01T15:59:00Z"))).toBe(true);
+    expect(beforeCancelCutoff(Date.parse("2026-07-01T16:00:00Z"))).toBe(false);
+  });
+
+  it("holds again from midnight: a new day's orders can be cancelled", () => {
+    expect(beforeCancelCutoff(Date.parse("2026-12-10T23:30:00Z"))).toBe(true);
+  });
+
+  it("asks before buying early in the operator's language", () => {
+    expect(EARLY_PRESTAGE_QUESTION).toBe(
+      "Customers can still cancel until 18:00. Buy labels now anyway?",
+    );
+  });
+});
+
 describe("shouldSuggestPrestage", () => {
   const base = {
     prestageEnabled: true,
@@ -1844,6 +1883,7 @@ describe("shouldSuggestPrestage", () => {
     visible: 33,
     selected: 0,
     busy: false,
+    now: WINTER_18_00,
   };
 
   it("suggests pre-staging once no address waits and today's orders are all on the page", () => {
@@ -1876,6 +1916,13 @@ describe("shouldSuggestPrestage", () => {
   it("stays away while rows are selected or a bulk action runs", () => {
     expect(shouldSuggestPrestage({ ...base, selected: 3 })).toBe(false);
     expect(shouldSuggestPrestage({ ...base, busy: true })).toBe(false);
+  });
+
+  it("stays away before 18:00 Amsterdam, while customers can still cancel", () => {
+    // Decision 10-12: a label bought before then may pay for a parcel that
+    // never leaves.
+    expect(shouldSuggestPrestage({ ...base, now: WINTER_17_59 })).toBe(false);
+    expect(shouldSuggestPrestage({ ...base, now: WINTER_18_00 })).toBe(true);
   });
 });
 

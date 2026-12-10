@@ -164,7 +164,10 @@ class TestPartialShipmentMutation(GraphTestCase):
             event_data["previous_recipient"]["address_line1"],
             "125 Church St",
         )
-        self.assertEqual(event_data["recipient_updated_by"], self.user.email)
+        # The user's name, never the e-mail address: the event is stored in
+        # Karrio's event log and sent in every webhook delivery.
+        self.assertEqual(event_data["recipient_updated_by"], "admin")
+        self.assertNotIn(self.user.email, json.dumps(event_data, default=str))
 
     def test_partial_update_without_recipient_does_not_emit_address_event(self):
         shipment_id = self.shipment["id"]

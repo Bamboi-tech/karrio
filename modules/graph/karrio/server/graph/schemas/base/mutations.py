@@ -1117,6 +1117,7 @@ def _notify_recipient_updated(
     carrier is contacted. The event is emitted only after the draft update has
     succeeded and carries both sides for audit/debugging.
     """
+    from karrio.server.core.erp_gate import dashboard_user_name
     from karrio.server.events import tasks
     from karrio.server.events.serializers import EventTypes
 
@@ -1136,7 +1137,9 @@ def _notify_recipient_updated(
         # Bamboi fork: who saved the correction, from the authenticated
         # request (never from the input). The ERP applies it as its webhook
         # user, so without this its audit could only say "Administrator".
-        "recipient_updated_by": getattr(request.user, "email", None),
+        # A name, never the e-mail address: this payload is kept in the event
+        # log and sent in every webhook delivery.
+        "recipient_updated_by": dashboard_user_name(request.user),
     }
     tasks.notify_webhooks(
         EventTypes.shipment_recipient_updated.value,

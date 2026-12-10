@@ -548,6 +548,34 @@ class TestShipmentActionRelay(TestCase):
         self.assertEqual(caught.exception.status_code, 400)
 
 
+class TestDashboardUserName(TestCase):
+    """Karrio keeps and passes on a person's name, never the e-mail address:
+    whatever names a user in an event lands in the event log and every
+    webhook delivery (decision 2026-12-10, CU-1248uf4cnuw)."""
+
+    def _user(self, email="rico@bamboi.eu", full_name=""):
+        return SimpleNamespace(email=email, full_name=full_name)
+
+    def test_the_display_name_is_used_when_set(self):
+        self.assertEqual(
+            erp_gate.dashboard_user_name(self._user(full_name="  Rico ")), "Rico"
+        )
+
+    def test_without_a_display_name_the_part_before_the_at_is_used(self):
+        self.assertEqual(erp_gate.dashboard_user_name(self._user()), "rico")
+
+    def test_a_display_name_that_is_an_address_is_cut_at_the_at(self):
+        self.assertEqual(
+            erp_gate.dashboard_user_name(self._user(full_name="rico@bamboi.eu")),
+            "rico",
+        )
+
+    def test_no_user_or_no_address_gives_no_name(self):
+        self.assertIsNone(erp_gate.dashboard_user_name(None))
+        self.assertIsNone(erp_gate.dashboard_user_name(self._user(email="")))
+        self.assertIsNone(erp_gate.dashboard_user_name(SimpleNamespace()))
+
+
 @override_settings(ERP_GATE_URL="https://erp.test", ERP_GATE_TOKEN="key:secret")
 class TestFeaturesRelay(TestCase):
     def setUp(self):

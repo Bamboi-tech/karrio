@@ -287,9 +287,32 @@ RUN_DOC_METHOD_PATH = "/api/method/karrio_shipping.api.gates.run_shipment_action
 ERP_ACTOR_STAMPED_ARGS = {"confirm_address": "reason"}
 
 
+def dashboard_user_name(user) -> str | None:
+    """The name Karrio may keep or pass on for a dashboard user: the display
+    name (``full_name``), else the part of the e-mail address before the @.
+
+    Never the full address (decision 2026-12-10, CU-1248uf4cnuw): whatever
+    names a user in an event or in shipment metadata stays in Karrio's event
+    log and goes out in every webhook delivery. The full address reaches the
+    ERP's audit only over the direct relay call (``attribute_dashboard_actor``),
+    and the ERP hands names, not addresses, back to Karrio."""
+    name = str(getattr(user, "full_name", None) or "").strip() or str(
+        getattr(user, "email", None) or ""
+    )
+    return name.split("@", 1)[0].strip() or None
+
+
 def attribute_dashboard_actor(action: str, arguments: dict, actor: str = None) -> dict:
     """Return ``arguments`` with the dashboard user appended to the audited
     argument of ``action`` ("<reason> (confirmed by <actor> via Karrio)").
+
+    ``actor`` is the signed-in user's e-mail address. It travels only in this
+    direct call to the ERP, which keeps it in its own audit (the Address's
+    note and comment, the Sync Log, the order timeline). Karrio does not store
+    the outgoing request, and the ERP replaces every e-mail address with a
+    name in what it hands back: the answer below (which Karrio's API log
+    keeps) and the shipment metadata it writes (karrio_shipping
+    ``integration.names.names_for_karrio``).
 
     Unchanged when the action is not stamped, no actor is known, or the
     argument is empty — an empty reason must still reach the ERP empty, so the

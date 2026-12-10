@@ -1186,6 +1186,8 @@ class ChangeShipmentStatusMutation(utils.BaseMutation):
 
         update_fields = ["status"]
         if reason:
+            from karrio.server.core.erp_gate import dashboard_user_name
+
             # The audit record rides on the shipment itself, where the
             # dashboard already reads metadata. Deliberately one key that is
             # overwritten per override: the full history lives in the ERP's
@@ -1195,8 +1197,10 @@ class ChangeShipmentStatusMutation(utils.BaseMutation):
                 "status_override": {
                     "status": str(input["status"]),
                     "reason": reason,
-                    "by": getattr(info.context.request.user, "email", None)
-                    or str(info.context.request.user),
+                    # A name, never the e-mail address: shipment metadata
+                    # rides along in every webhook and event (CU-1248uf4cnuw).
+                    "by": dashboard_user_name(info.context.request.user)
+                    or "unknown",
                     "at": timezone.now().isoformat(),
                 },
             }

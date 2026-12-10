@@ -992,7 +992,8 @@ describe("retrying", () => {
 // its batch later. Everything the popup decides about such a run lives in
 // these helpers, so the dialog stays a thin shell around them.
 
-// A shipment the ERP rebuilt after its address review was resolved.
+// A shipment the ERP rebuilt after its address review was resolved. The ERP
+// still stamps address_resolved_at on it; the popup no longer reads it.
 const resolved = <T extends { metadata: Record<string, unknown> }>(
   shipment: T,
 ): T => ({
@@ -1008,79 +1009,69 @@ describe("buildPicklist with resolved addresses", () => {
     resolved(montaShipment("shp_4", "BAM-02", 2, { shipping_method: "GLS" })),
   ];
 
-  it("keeps resolved addresses out of the normal stacks, grouped by the same rules", () => {
-    const picklist = buildPicklist(shipments, { separateResolved: true });
-
-    expect(picklist.groups.map((g) => [g.sku, g.shipments.map((s) => s.id)])).toEqual([
-      ["BAM-01", ["shp_1"]],
-    ]);
-    expect(picklist.mixed).toEqual([]);
-    // The same stacking rule as above: a one-parcel box of two units is
-    // packed alone, never pooled into a stack where any label fits any box.
-    expect(
-      picklist.resolved.groups.map((g) => [g.sku, g.shipments.map((s) => s.id)]),
-    ).toEqual([
-      ["BAM-01", ["shp_2"]],
-      ["BAM-02", ["shp_4"]],
-    ]);
-    expect(picklist.resolved.mixed.map((m) => m.id)).toEqual(["shp_3"]);
-    // One set of carrier columns for both sections.
-    expect(picklist.methods).toEqual(["DHL", "GLS", "PostNL"]);
-  });
-
-  it("never pools a resolved address into a normal stack of the same SKU", () => {
-    const picklist = buildPicklist(shipments, { separateResolved: true });
-    const normalIds = [
-      ...picklist.groups.flatMap((g) => g.shipments),
-      ...picklist.mixed,
-    ].map((s) => s.id);
-
-    expect(normalIds).not.toContain("shp_2");
-    expect(normalIds).not.toContain("shp_3");
-    expect(normalIds).not.toContain("shp_4");
-  });
-
-  it("pools them like before when the section is not asked for (pre-staging off)", () => {
+  it("stacks a resolved address with the other orders of its SKU", () => {
     const picklist = buildPicklist(shipments);
 
     expect(picklist.groups.map((g) => [g.sku, g.shipments.map((s) => s.id)])).toEqual([
       ["BAM-01", ["shp_1", "shp_2"]],
       ["BAM-02", ["shp_4"]],
     ]);
+    // The same stacking rule as any order: a one-parcel box of two units is
+    // packed alone, never pooled into a stack where any label fits any box.
     expect(picklist.mixed.map((m) => m.id)).toEqual(["shp_3"]);
-    expect(picklist.resolved).toEqual({ groups: [], mixed: [] });
+    expect(picklist.methods).toEqual(["DHL", "GLS", "PostNL"]);
+  });
+
+  it("has no section of its own: the list is stacks and mixed orders only", () => {
+    expect(Object.keys(buildPicklist(shipments)).sort()).toEqual([
+      "groups",
+      "methods",
+      "mixed",
+      "shipmentsWithoutItems",
+    ]);
+  });
+
+  it("is bought with its stack: no row of its own in the pre-stage walk", () => {
+    const rows = picklistRows(buildPicklist(shipments));
+
+    expect(rows.map((row) => row.key)).toEqual([
+      "sku:BAM-01",
+      "sku:BAM-02",
+      "order:shp_3",
+    ]);
+    expect(rows[0]).toEqual({
+      key: "sku:BAM-01",
+      label: "BAM-01",
+      targets: [
+        expect.objectContaining({ id: "shp_1" }),
+        expect.objectContaining({ id: "shp_2" }),
+      ],
+      boxes: 2,
+    });
   });
 
   it("still reports resolved shipments without order lines", () => {
-    const picklist = buildPicklist(
-      [resolved({ id: "shp_5", metadata: {}, parcels: [{ items: [] }] })],
-      { separateResolved: true },
-    );
+    const picklist = buildPicklist([
+      resolved({ id: "shp_5", metadata: {}, parcels: [{ items: [] }] }),
+    ]);
 
     expect(picklist.shipmentsWithoutItems).toBe(1);
   });
 });
 
 describe("picklistRows", () => {
-  const picklist = buildPicklist(
-    [
-      montaShipment("shp_1", "BAM-02", 2),
-      montaShipment("shp_2", "BAM-01", 1),
-      montaShipment("shp_3", "BAM-01", 3, { fulfilment_mode: "self_delivery" }),
-      directShipment("shp_4", "BAM-03", 3),
-      resolved(montaShipment("shp_5", "BAM-01", 1)),
-      resolved(directShipment("shp_6", "BAM-04", 2)),
-    ],
-    { separateResolved: true },
-  );
+  const picklist = buildPicklist([
+    montaShipment("shp_1", "BAM-02", 2),
+    montaShipment("shp_2", "BAM-01", 1),
+    montaShipment("shp_3", "BAM-01", 3, { fulfilment_mode: "self_delivery" }),
+    directShipment("shp_4", "BAM-03", 3),
+  ]);
 
-  it("walks the popup top to bottom: stacks, mixed orders, then resolved addresses", () => {
+  it("walks the popup top to bottom: stacks, then mixed orders", () => {
     expect(picklistRows(picklist).map((row) => row.key)).toEqual([
       "sku:BAM-01",
       "sku:BAM-02",
       "order:shp_4",
-      "resolved:sku:BAM-01",
-      "resolved:order:shp_6",
     ]);
   });
 
@@ -1091,8 +1082,6 @@ describe("picklistRows", () => {
       "BAM-01",
       "BAM-02",
       "shp_4",
-      "BAM-01",
-      "shp_6",
     ]);
   });
 
@@ -1124,9 +1113,8 @@ describe("a pre-stage run", () => {
       montaShipment("shp_2", "BAM-02", 1),
       montaShipment("shp_3", "BAM-03", 1, { fulfilment_mode: "self_delivery" }),
       directShipment("shp_4", "BAM-04", 2),
-      resolved(montaShipment("shp_5", "BAM-01", 1)),
+      montaShipment("shp_5", "BAM-05", 1),
     ],
-    { separateResolved: true },
   );
   const rows = picklistRows(picklist);
 
@@ -1137,8 +1125,8 @@ describe("a pre-stage run", () => {
 
     expect(prestageQueue(rows, states).map((row) => row.key)).toEqual([
       "sku:BAM-01",
+      "sku:BAM-05",
       "order:shp_4",
-      "resolved:sku:BAM-01",
     ]);
   });
 
@@ -1146,7 +1134,7 @@ describe("a pre-stage run", () => {
     const states: Record<string, RowState> = {
       "sku:BAM-01": { phase: "printed", labels: 1 },
       "order:shp_4": { phase: "confirming", labels: 1, confirmedLabels: 0 },
-      "resolved:sku:BAM-01": {
+      "sku:BAM-05": {
         phase: "failed",
         reason: "Purchase failed",
         retryIds: ["shp_5"],
@@ -1648,7 +1636,7 @@ describe("readyPrint", () => {
         ["shp_1", true],
         ["shp_2", true],
       ]),
-      stack,
+      stack.slice(0, 2),
     );
 
     expect(decision).toEqual({
@@ -2676,6 +2664,83 @@ describe("reconcileRow", () => {
     };
 
     expect(reconcileRow(row, skippedBatch)).toEqual(row);
+  });
+});
+
+// An order that joins a row after the row was pre-staged is not in the row's
+// batch. The popup's rows are rebuilt per opening (the selection is frozen),
+// so a ready row never meets an order its run did not see — but if one ever
+// does (the late-resolved address that used to get a section of its own),
+// Print must ask about it like any label that was never bought, and Retry
+// must buy it, instead of the row turning green over a box without a label.
+describe("a ready row with an order its run never saw", () => {
+  const targets = [
+    summary("shp_1", "PostNL", "#1001"),
+    summary("shp_2", "PostNL", "#1002"),
+    summary("shp_3", "PostNL", "#1003"),
+  ];
+  // Pre-staged over shp_1 and shp_2; shp_3 (resolved since) joined the stack.
+  const row: PrestagedRow = {
+    batch: "KPB-1",
+    bought: ["shp_1", "shp_2"],
+    failedIds: [],
+    notAttempted: [],
+  };
+  const latest = (): BatchSnapshot =>
+    snapshot("KPB-1", "Open", [
+      ["shp_1", true],
+      ["shp_2", true],
+    ]);
+
+  it("counts the joined order as never bought", () => {
+    expect(reconcileRow(row, latest(), targets)).toEqual({
+      batch: "KPB-1",
+      bought: ["shp_1", "shp_2"],
+      failedIds: [],
+      notAttempted: ["shp_3"],
+    });
+    // Also while the batch's status is unknown.
+    expect(reconcileRow(row, undefined, targets).notAttempted).toEqual(["shp_3"]);
+    expect(row.notAttempted).toEqual([]);
+  });
+
+  it("asks before Print instead of releasing the stack without it", () => {
+    const decision = readyPrint(row, latest(), targets);
+
+    expect(decision.kind).toBe("confirm");
+    expect(decision.kind === "confirm" && decision.missing).toEqual({
+      failedIds: [],
+      notAttemptedIds: ["shp_3"],
+      orders: ["#1003"],
+      labels: 1,
+    });
+  });
+
+  it("is what Retry buys into the same batch", () => {
+    expect(releaseFailedIds(reconcileRow(row, latest(), targets))).toEqual([
+      "shp_3",
+    ]);
+  });
+
+  it("printed without it on purpose, tells the ERP it was never bought", () => {
+    expect(readyPrint(row, latest(), targets, { leaveOut: true })).toEqual({
+      kind: "release",
+      row: { ...row, notAttempted: ["shp_3"] },
+      failedIds: ["shp_3"],
+      notAttemptedIds: ["shp_3"],
+    });
+  });
+
+  it("changes nothing for a row whose run saw every order", () => {
+    const seen: PrestagedRow = {
+      batch: "KPB-1",
+      bought: ["shp_1"],
+      failedIds: ["shp_2"],
+      notAttempted: ["shp_3"],
+    };
+
+    expect(reconcileRow(seen, undefined, targets)).toEqual(seen);
+    expect(readyPrint(row, latest(), targets.slice(0, 2)).kind).toBe("release");
   });
 });
 

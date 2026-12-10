@@ -55,21 +55,14 @@ export interface MixedOrder extends ShipmentSummary {
   lines: Array<{ sku: string; qty: number }>;
 }
 
-export interface PicklistSection {
+export interface Picklist {
   groups: SkuGroup[];
   mixed: MixedOrder[];
-}
-
-export interface Picklist extends PicklistSection {
   methods: string[];
   // Fail-visible: rows without order lines cannot be aggregated, and a pick
   // list that silently omits them would read as "nothing to pick" for
   // exactly the orders that need attention.
   shipmentsWithoutItems: number;
-  // Orders whose address review was resolved (see ADDRESS_RESOLVED_KEY):
-  // their own section, packed last, grouped by the same rules. Empty unless
-  // buildPicklist was asked to separate them.
-  resolved: PicklistSection;
 }
 
 export interface BuyResult {
@@ -186,39 +179,10 @@ export const progressLabels = (
   };
 };
 
-// Stamped by the ERP on the draft that replaced one whose address review was
-// resolved. Those orders turn up after the rest of the day's list was walked,
-// so with pre-staging on the popup packs them in a section of their own, last.
-export const ADDRESS_RESOLVED_KEY = "address_resolved_at";
-
-const isResolvedAddress = (shipment: PicklistShipmentLike): boolean =>
-  Boolean(metadataOf(shipment)[ADDRESS_RESOLVED_KEY]);
-
-export function buildPicklist(
-  shipments: PicklistShipmentLike[],
-  // separateResolved: pre-staging only. Off, every order is grouped together
-  // exactly as before the section existed.
-  { separateResolved = false }: { separateResolved?: boolean } = {},
-): Picklist {
-  const packedLast = (shipment: PicklistShipmentLike) =>
-    separateResolved && isResolvedAddress(shipment);
-  const main = groupSection(shipments.filter((shipment) => !packedLast(shipment)));
-  const late = groupSection(shipments.filter(packedLast));
-
-  return {
-    groups: main.groups,
-    mixed: main.mixed,
-    methods: Array.from(new Set([...main.methods, ...late.methods])).sort(
-      compareMethods,
-    ),
-    shipmentsWithoutItems: main.shipmentsWithoutItems + late.shipmentsWithoutItems,
-    resolved: { groups: late.groups, mixed: late.mixed },
-  };
-}
-
-function groupSection(
-  shipments: PicklistShipmentLike[],
-): PicklistSection & { methods: string[]; shipmentsWithoutItems: number } {
+// An order whose address was resolved late (the ERP stamps
+// address_resolved_at on its new draft) is grouped like any other: it joins
+// the stack of its SKU, or is packed one at a time when it is mixed.
+export function buildPicklist(shipments: PicklistShipmentLike[]): Picklist {
   const groups = new Map<string, SkuGroup>();
   const mixed: MixedOrder[] = [];
   const methods = new Set<string>();
@@ -294,7 +258,7 @@ function groupSection(
       a.sku.localeCompare(b.sku),
     ),
     mixed: mixed.sort((a, b) => a.orderLabel.localeCompare(b.orderLabel)),
-    methods: Array.from(methods),
+    methods: Array.from(methods).sort(compareMethods),
     shipmentsWithoutItems,
   };
 }
@@ -309,41 +273,31 @@ export interface PicklistRow {
   targets: ShipmentSummary[];
   // Boxes to pack for the row: every parcel, own delivery included.
   boxes: number;
-  resolved: boolean;
 }
 
 // Frappe's Data field that keeps the row's name on the ERP batch.
 const ROW_LABEL_MAX_LENGTH = 140;
 
-export const stackKey = (sku: string, resolved = false): string =>
-  `${resolved ? "resolved:" : ""}sku:${sku}`;
-export const orderKey = (id: string, resolved = false): string =>
-  `${resolved ? "resolved:" : ""}order:${id}`;
+export const stackKey = (sku: string): string => `sku:${sku}`;
+export const orderKey = (id: string): string => `order:${id}`;
 
-// The popup's rows in display order: SKU stacks, mixed orders, then the
-// resolved-address section (its stacks, then its orders). A "pre-stage
-// labels" run walks them in exactly this order.
-export function picklistRows(picklist: Picklist): PicklistRow[] {
-  const section = (
-    { groups, mixed }: PicklistSection,
-    resolved: boolean,
-  ): PicklistRow[] => [
+// The popup's rows in display order: SKU stacks, then mixed orders. A
+// "pre-stage labels" run walks them in exactly this order.
+export function picklistRows({ groups, mixed }: Picklist): PicklistRow[] {
+  return [
     ...groups.map((group) => ({
-      key: stackKey(group.sku, resolved),
+      key: stackKey(group.sku),
       label: group.sku.slice(0, ROW_LABEL_MAX_LENGTH),
       targets: group.buyable,
       boxes: labelCount(group.shipments),
-      resolved,
     })),
     ...mixed.map((order) => ({
-      key: orderKey(order.id, resolved),
+      key: orderKey(order.id),
       label: order.orderLabel.slice(0, ROW_LABEL_MAX_LENGTH),
       targets: order.own ? [] : [order],
       boxes: order.labels,
-      resolved,
     })),
   ];
-  return [...section(picklist, false), ...section(picklist.resolved, true)];
 }
 
 // The popup's column order, shared with rowPrintOrder so a merged print comes
@@ -1049,17 +1003,42 @@ export const mergeSkipped = (
   ...next.filter((fresh) => !previous.some((label) => label.id === fresh.id)),
 ];
 
+// The row with every target its run never saw added to notAttempted (see
+// reconcileRow); the row itself when there is none.
+const withUnseenTargets = (
+  row: PrestagedRow,
+  targets: ShipmentSummary[],
+): PrestagedRow => {
+  const seen = new Set([...row.bought, ...row.failedIds, ...row.notAttempted]);
+  const unseen = targets
+    .map((target) => target.id)
+    .filter((id) => !seen.has(id));
+  return unseen.length === 0
+    ? row
+    : { ...row, notAttempted: [...row.notAttempted, ...unseen] };
+};
+
 // A ready row as the ERP's latest snapshot has it. A purchase the popup saw
 // fail — or never saw finish, the run having broken off — can still have
 // gone through at Karrio (a browser timeout, "already purchased"); once the
 // batch holds its label, that shipment is bought. Released as failed it
 // would be skipped and never printed, and a Retry would buy it twice. What
 // Print releases, what Retry buys and what the row counts all read the row
-// through this. Unchanged while the batch's status is unknown.
+// through this. The snapshot changes nothing while the batch's status is
+// unknown.
+//
+// targets: the row's shipments as the popup lists them. One the row's run
+// never saw — neither bought, failed nor left by a Stop — is not in its
+// batch: an order that joined the stack after it was pre-staged (a late
+// resolved address). It counts as never bought, so Print asks first and
+// Retry buys it, instead of the row turning green over a box without a
+// label. The popup rebuilds its rows per opening, so today this adds nothing.
 export function reconcileRow(
-  row: PrestagedRow,
+  state: PrestagedRow,
   snapshot: BatchSnapshot | null | undefined,
+  targets: ShipmentSummary[] = [],
 ): PrestagedRow {
+  const row = withUnseenTargets(state, targets);
   const attached = attachedIds(snapshot);
   if (attached === null) return row;
   const held = (id: string) => attached.includes(id);
@@ -1095,7 +1074,7 @@ export function readyPrint(
   targets: ShipmentSummary[],
   { leaveOut = false }: { leaveOut?: boolean } = {},
 ): ReadyPrint {
-  const row = reconcileRow(state, snapshot);
+  const row = reconcileRow(state, snapshot, targets);
   const missing = unboughtLabels(row, targets);
   if (missing && !leaveOut) return { kind: "confirm", row, missing };
   return {

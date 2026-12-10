@@ -45,9 +45,10 @@ import {
 // With pre-staging on (btn_print_batch + btn_prestage_labels) the header's
 // "Pre-stage labels" buys every row up front, one after the other, into
 // pre-staged ERP print batches that print nothing yet; each row's Print then
-// only releases its batch, and the stack's labels come out in seconds. Rows
-// of orders whose address was resolved get their own section, last. The run
-// logic (order, Stop, Retry, what a release skips) lives in ./picklist too.
+// only releases its batch, and the stack's labels come out in seconds. An
+// order whose address was resolved late is on its stack like any other. The
+// run logic (order, Stop, Retry, what a release skips) lives in ./picklist
+// too.
 //
 // A bought label the ERP's print batch leaves out for good (an order refunded
 // or cancelled after its label was bought) is no silent printer: after Print
@@ -258,10 +259,7 @@ export function PicklistDialog({
   recoveredPreload?: RecoveredPreload | null;
 }) {
   const prestageOn = Boolean(prestage && onReleasePrintBatch && onPrintBatchStatus);
-  const picklist = React.useMemo(
-    () => buildPicklist(shipments, { separateResolved: prestageOn }),
-    [shipments, prestageOn],
-  );
+  const picklist = React.useMemo(() => buildPicklist(shipments), [shipments]);
   const displayRows = React.useMemo(() => picklistRows(picklist), [picklist]);
   const [ticked, setTicked] = React.useState<string[]>([]);
   const [rows, setRows] = React.useState<Record<string, RowState>>({});
@@ -911,7 +909,7 @@ export function PicklistDialog({
     setRow(key, { phase: "buying" });
     try {
       const latest = await latestSnapshot(state.batch);
-      const current = reconcileRow(state, latest);
+      const current = reconcileRow(state, latest, targets);
       const missing = releaseFailedIds(current);
       if (missing.length === 0 || flag.stopped) {
         setRow(key, { phase: "ready", ...current });
@@ -1015,8 +1013,6 @@ export function PicklistDialog({
       [
         ...picklist.groups.flatMap((group) => group.shipments),
         ...picklist.mixed,
-        ...picklist.resolved.groups.flatMap((group) => group.shipments),
-        ...picklist.resolved.mixed,
       ]
         .filter((shipment) => shipment.own)
         .map((shipment) => shipment.id),
@@ -1145,7 +1141,7 @@ export function PicklistDialog({
       }
       case "ready": {
         const latest = snapshots[state.batch];
-        const current = reconcileRow(state, latest);
+        const current = reconcileRow(state, latest, targets);
         const count = readyLabels(
           targets,
           current.bought,
@@ -1444,7 +1440,11 @@ export function PicklistDialog({
     if (state.phase === "failed") return "bg-red-50/50";
     if (state.phase === "ready") {
       // Labels nobody bought: amber, not the calm blue of a full stack.
-      const current = reconcileRow(state, snapshots[state.batch]);
+      const current = reconcileRow(
+        state,
+        snapshots[state.batch],
+        rowByKey.get(key)?.targets,
+      );
       return releaseFailedIds(current).length > 0
         ? "bg-amber-50/60"
         : "bg-sky-50/40";
@@ -1462,7 +1462,7 @@ export function PicklistDialog({
       </span>
     );
 
-  const stackTable = (groups: SkuGroup[], resolved: boolean) => (
+  const stackTable = (groups: SkuGroup[]) => (
     <table className="w-full text-sm">
       <thead className="sticky top-0 bg-background shadow-[0_1px_0_0_hsl(var(--border))]">
         <tr className="text-left">
@@ -1482,7 +1482,7 @@ export function PicklistDialog({
       </thead>
       <tbody>
         {groups.map((group) => {
-          const row = rowByKey.get(stackKey(group.sku, resolved));
+          const row = rowByKey.get(stackKey(group.sku));
           if (!row) return null;
           const isTicked = ticked.includes(row.key);
           return (
@@ -1520,11 +1520,11 @@ export function PicklistDialog({
     </table>
   );
 
-  const mixedTable = (orders: MixedOrder[], resolved: boolean) => (
+  const mixedTable = (orders: MixedOrder[]) => (
     <table className="w-full text-sm">
       <tbody>
         {orders.map((order) => {
-          const row = rowByKey.get(orderKey(order.id, resolved));
+          const row = rowByKey.get(orderKey(order.id));
           if (!row) return null;
           const isTicked = ticked.includes(row.key);
           return (
@@ -1563,8 +1563,6 @@ export function PicklistDialog({
     </p>
   );
 
-  const hasResolved =
-    picklist.resolved.groups.length + picklist.resolved.mixed.length > 0;
   const recoveredSnapshots = (recovered ?? []).flatMap((name) =>
     snapshots[name] ? [snapshots[name]] : [],
   );
@@ -1707,28 +1705,12 @@ export function PicklistDialog({
           )
         ) : (
           <div className="max-h-[60vh] overflow-y-auto rounded-md border">
-            {picklist.groups.length > 0 && stackTable(picklist.groups, false)}
+            {picklist.groups.length > 0 && stackTable(picklist.groups)}
 
             {picklist.mixed.length > 0 && (
               <div className={picklist.groups.length > 0 ? "border-t" : ""}>
                 {sectionTitle("Mixed orders — pack one at a time")}
-                {mixedTable(picklist.mixed, false)}
-              </div>
-            )}
-
-            {hasResolved && (
-              <div
-                className={
-                  picklist.groups.length + picklist.mixed.length > 0
-                    ? "border-t-2"
-                    : ""
-                }
-              >
-                {sectionTitle("Resolved addresses — pack last")}
-                {picklist.resolved.groups.length > 0 &&
-                  stackTable(picklist.resolved.groups, true)}
-                {picklist.resolved.mixed.length > 0 &&
-                  mixedTable(picklist.resolved.mixed, true)}
+                {mixedTable(picklist.mixed)}
               </div>
             )}
           </div>

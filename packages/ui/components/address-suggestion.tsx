@@ -1,6 +1,7 @@
 import React from "react";
 import type { AddressType, AddressReviewContext } from "@karrio/types";
 import { Button } from "@karrio/ui/components/ui/button";
+import { addressReviewReason, cosmeticStreetKey } from "./address-compare";
 
 export const DELIVERY_FIELDS = [
   "address_line1",
@@ -11,9 +12,11 @@ export const DELIVERY_FIELDS = [
   "country_code",
 ] as const;
 
-// Ignore differences that do not change the delivery location shown to the user.
+// Ignore differences that do not change the delivery location shown to the user:
+// case and spacing everywhere, punctuation in the street lines.
 export function changedAddressFields(current: Partial<AddressType>, suggested?: Partial<AddressType> | null) {
   const normalized = (value: unknown, field: string) => {
+    if (field === "address_line1" || field === "address_line2") return cosmeticStreetKey(value);
     const text = String(value ?? "").normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
     return field === "postal_code" ? text.replace(/\s/g, "") : text;
   };
@@ -29,9 +32,10 @@ export const NO_ADDRESS_CORRECTION = "The address could not be verified. No alte
 export function addressIssue(
   current: Partial<AddressType>,
   suggested?: Partial<AddressType> | null,
+  review?: Pick<AddressReviewContext, "summary"> | null,
 ) {
   const changed = changedAddressFields(current, suggested);
-  if (!changed.length) return "The address could not be verified.";
+  if (!changed.length) return addressReviewReason(review) || "The address could not be verified.";
   if (changed.includes("postal_code"))
     return "The postal code may be incorrect.";
   if (changed.includes("address_line1"))
@@ -46,14 +50,20 @@ export function AddressSuggestion({
   busy,
   edited,
   onAccept,
+  onFill,
   onDismiss,
+  warning,
 }: {
   current: Partial<AddressType>;
   review: AddressReviewContext;
   busy: boolean;
   edited: boolean;
   onAccept: () => void;
+  /** Copies an unverified suggestion into the form without saving it. */
+  onFill?: () => void;
   onDismiss: () => void;
+  /** Shown when taking the suggestion would remove part of the address. */
+  warning?: string | null;
 }) {
   if (["Valid", "Corrected", "Confirmed"].includes(review.status || "")) {
     return (
@@ -83,7 +93,7 @@ export function AddressSuggestion({
         className="rounded-md bg-amber-50 text-amber-900 p-3 text-sm"
         role="status"
       >
-        {addressIssue(current, suggested)}
+        {addressIssue(current, suggested, review)}
       </p>
       {suggested && (
         <div className="rounded-md border p-3 text-sm space-y-1">
@@ -100,11 +110,16 @@ export function AddressSuggestion({
           <p>{value("country_code")}</p>
         </div>
       )}
+      {suggested && warning && (
+        <p className="rounded-md bg-amber-50 text-amber-900 p-3 text-sm" role="alert">
+          {warning}
+        </p>
+      )}
       {!suggested && <p className="text-sm text-muted-foreground">{NO_ADDRESS_CORRECTION}</p>}
       {suggested && !review.can_use_suggestion && (
         <p className="text-sm text-muted-foreground">
-          This suggestion could not be fully verified. Check and edit the
-          address manually.
+          This suggestion could not be fully verified. Fill it in to check
+          and save it yourself.
         </p>
       )}
       {edited && (
@@ -121,6 +136,17 @@ export function AddressSuggestion({
             onClick={onAccept}
           >
             {busy ? "Saving…" : "Use suggestion"}
+          </Button>
+        )}
+        {suggested && !review.can_use_suggestion && onFill && (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={onFill}
+          >
+            Fill in suggestion
           </Button>
         )}
         <Button

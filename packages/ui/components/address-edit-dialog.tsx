@@ -11,13 +11,20 @@ import { AddressForm } from "@karrio/ui/components/address-form";
 import { Button } from "@karrio/ui/components/ui/button";
 import { Loader2 } from "lucide-react";
 import { COUNTRY_WITH_POSTAL_CODE, isEqual } from "@karrio/lib";
-import { useAddressReview } from "@karrio/hooks/address";
+import { useAddressReview, useBagLookup } from "@karrio/hooks/address";
 import {
   AddressSuggestion,
   DELIVERY_FIELDS,
   distinctAddressSuggestion,
 } from "@karrio/ui/components/address-suggestion";
 import { useAPIMetadata } from "@karrio/hooks/api-metadata";
+import { AddressChanges, AddressMapLinks, BagCheck } from "./address-changes";
+import {
+  bagSearchUrl,
+  droppedAddressWarning,
+  houseNumber,
+  parseBagAddresses,
+} from "./address-compare";
 
 export interface AddressEditDialogProps {
   header?: string;
@@ -53,6 +60,16 @@ export const AddressEditDialog = ({
     (field) => (currentAddress[field] || "") !== (address[field] || ""),
   );
   const formRef = React.useRef<any>(null);
+  const bagUrl = isOpen && reviewEnabled ? bagSearchUrl(currentAddress) : null;
+  const bag = useBagLookup(bagUrl);
+  const typedNumber =
+    houseNumber(currentAddress.address_line1) || houseNumber(currentAddress.address_line2);
+  const bagAddresses =
+    bagUrl && typedNumber && bag.data ? parseBagAddresses(bag.data, typedNumber.number) : [];
+  const bagCoordinates =
+    bagAddresses.find(
+      (entry) => entry.houseNumber.toLowerCase() === `${typedNumber?.number}${typedNumber?.addition}`,
+    )?.coordinates || bagAddresses[0]?.coordinates;
 
   React.useEffect(() => {
     setCurrentAddress(address || {});
@@ -87,6 +104,22 @@ export const AddressEditDialog = ({
       setIsSubmitting(false);
     }
   };
+
+  // An unverified suggestion only fills the form; the person checks and saves it.
+  const fillSuggestion = () => {
+    const suggested = review.data?.suggested_address;
+    if (!suggested) return;
+    const filled = DELIVERY_FIELDS.reduce(
+      (next, field) =>
+        suggested[field] === undefined ? next : { ...next, [field]: suggested[field] },
+      currentAddress,
+    );
+    setCurrentAddress(filled);
+  };
+
+  const suggestionWarning = review.data?.suggested_address
+    ? droppedAddressWarning(address, { ...address, ...review.data.suggested_address })
+    : null;
 
   const handleFooterSubmit = async () => {
     if (formRef.current) {
@@ -193,6 +226,19 @@ export const AddressEditDialog = ({
                 showSubmitButton={false}
                 mode={mode}
               />
+              {reviewEnabled && (
+                <div className="mt-4 space-y-3">
+                  <AddressMapLinks address={currentAddress} coordinates={bagCoordinates} />
+                  {bagUrl && (
+                    <BagCheck
+                      addresses={bagAddresses}
+                      loading={bag.isFetching && !bag.data}
+                      failed={bag.isError}
+                    />
+                  )}
+                  {edited && <AddressChanges original={address} next={currentAddress} />}
+                </div>
+              )}
             </div>
             {reviewEnabled && (
               <div>
@@ -224,6 +270,8 @@ export const AddressEditDialog = ({
                       busy={isSubmitting}
                       edited={edited}
                       onAccept={acceptSuggestion}
+                      onFill={fillSuggestion}
+                      warning={suggestionWarning}
                       onDismiss={() => setDismissed(true)}
                     />
                   )

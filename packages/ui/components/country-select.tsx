@@ -146,21 +146,20 @@ export const CountrySelect = React.forwardRef<
       }, 0);
     };
 
-    // EXACT ORIGINAL handleInputFocus with Dialog protection
-    const handleInputFocus = (e: React.FocusEvent) => {
-      // Prevent any parent handlers from interfering
-      e.stopPropagation();
+    // Open on a click, typing or ArrowDown, never on focus alone: a dialog
+    // that puts its first focus here (Country leads the address form) would
+    // otherwise drop the list over the fields below before anyone asked.
+    const openList = () => {
+      if (disabled) return;
+      // Show the filtered results, or all countries when the input is empty
+      if (!inputValue || filteredCountries.length > 0) setOpen(true);
+    };
 
-      // Small delay to ensure Dialog animations/focus management don't interfere
-      setTimeout(() => {
-        // Show dropdown when focused, either with filtered results or all countries
-        if (inputValue && filteredCountries.length > 0) {
-          setOpen(true);
-        } else if (!inputValue) {
-          // If no input, show all countries
-          setOpen(true);
-        }
-      }, 10);
+    const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === "ArrowDown" && !open) {
+        e.preventDefault();
+        openList();
+      }
     };
 
     // EXACT ORIGINAL handleInputBlur
@@ -208,7 +207,8 @@ export const CountrySelect = React.forwardRef<
                 name={name}
                 value={inputValue}
                 onChange={handleInputValueChange}
-                onFocus={handleInputFocus}
+                onClick={openList}
+                onKeyDown={handleInputKeyDown}
                 onBlur={handleInputBlur}
                 placeholder={placeholder}
                 required={required}
@@ -323,7 +323,8 @@ export const CountrySelect = React.forwardRef<
                 name={name}
                 value={inputValue}
                 onChange={handleInputValueChange}
-                onFocus={handleInputFocus}
+                onClick={openList}
+                onKeyDown={handleInputKeyDown}
                 onBlur={handleInputBlur}
                 placeholder={placeholder}
                 required={required}

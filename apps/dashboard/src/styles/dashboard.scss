@@ -911,6 +911,16 @@ Karrio custom styling
     // One fixed checkbox column; the cells carry p-0 and centre their
     // checkbox, so header and rows share one vertical line.
     .selector { width: 40px; min-width: 40px; max-width: 40px; }
+    // The sticky wrapper paints sticky cells white; the header keeps its grey.
+    th.sticky-left, th.sticky-right { background: #f9fafb; }
+    // Selection reads stronger than hover: the blue tint the row asks for
+    // (the base row's bg-muted would win otherwise) and a 2px edge on the left.
+    tbody tr[data-state="selected"] { background-color: #eff6ff; }
+    tbody tr[data-state="selected"] > td.selector {
+      background-image: linear-gradient(#2563eb, #2563eb);
+      background-size: 2px 100%;
+      background-repeat: no-repeat;
+    }
     .action { width: 40px; min-width: 40px; padding: 0 8px; }
     .column-reference { min-width: 130px; }
     .column-date, .column-updated { min-width: 145px; }

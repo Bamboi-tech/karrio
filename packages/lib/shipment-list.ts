@@ -218,11 +218,17 @@ export function readShipmentListCookie(scope: string): ShipmentListView {
   return parseShipmentListView(raw, scope);
 }
 
-// The board's defaults for a view; the URL overrides them.
+// The board's defaults for a view; the URL overrides them. hide_replaced
+// keeps the drafts the ERP voided and rebuilt (address corrections) off the
+// board, filtered server-side so page counts stay exact. The board's search
+// box keeps it too (it merges into the current filter): a search finds the
+// rebuilt draft, which carries the order, not its voided predecessor. Other
+// entry points (the global search) do not use these defaults.
 export const shipmentListDefaults = (
   view: Pick<ShipmentListView, "preferences" | "first">,
 ): Record<string, unknown> => ({
   status: ALL_STATUSES,
+  hide_replaced: true,
   first: view.first,
   ...(view.preferences.sort ? { order_by: view.preferences.sort } : {}),
 });

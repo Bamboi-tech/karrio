@@ -41,6 +41,11 @@ import { FiltersCard } from "@karrio/ui/components/filters-card";
 import { ShipmentListSettings } from "@karrio/ui/components/shipment-list-settings";
 import { useShipmentListPreferences } from "@karrio/hooks/shipment-list-preferences";
 import { SHIPMENT_COLUMNS } from "@karrio/lib/shipment-list-preferences";
+import {
+  LAST_SHIPMENTS_QUERY_KEY,
+  isReplacedDraft,
+  rememberableShipmentsQuery,
+} from "@karrio/lib/shipment-navigation";
 import { Input } from "@karrio/ui/components/ui/input";
 import { StatusTimeline } from "@karrio/ui/components/status-timeline";
 import { ListPagination } from "@karrio/ui/components/list-pagination";
@@ -596,6 +601,12 @@ const ShipmentRow = React.memo(function ShipmentRow({
   const salesOrderRef = metadata.sales_order || shipment.reference;
   const orderRef = metadata.shopify_order_number || salesOrderRef || shipment.id;
   const review = getAddressReview(shipment.metadata, shipment.meta);
+  // A draft the ERP voided and rebuilt after an address correction. It is
+  // history, not a second cancellation: named as such and pushed further
+  // into the background than an ordinary cancelled row. The board hides
+  // these server-side by default (hide_replaced); this marks them wherever
+  // they still show, e.g. with ?hide_replaced=false.
+  const replaced = isReplacedDraft(shipment);
   const cells: Record<ShipmentColumnId, React.ReactNode> = {
     reference: <div className="flex items-center gap-2"><button type="button" onClick={preview} className="block text-left text-gray-900 hover:underline" style={{ lineHeight: "15px" }}>
       {metadata.shopify_order_number && <span className="block text-xs font-bold">{metadata.shopify_order_number}</span>}
@@ -606,7 +617,9 @@ const ShipmentRow = React.memo(function ShipmentRow({
     date: <span title={formatDateTime(shipment.created_at, timeZone)}>{formatDateTime(shipment.created_at, timeZone)}</span>,
     updated: <span>{formatDateTime(shipment.updated_at, timeZone)}</span>,
     recipient: <span className="block max-w-[220px] truncate" title={formatAddressShort(shipment.recipient as AddressType)}>{shipment.recipient?.person_name || shipment.recipient?.company_name || "—"}</span>,
-    status: <ShipmentsStatusBadge status={cardStatus(shipment)} className="whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium" />,
+    status: replaced
+      ? <span className="whitespace-nowrap rounded-full border border-gray-200 px-2 py-0.5 text-xs font-medium text-gray-400" title="Voided after an address correction; the rebuilt draft carries the order">replaced</span>
+      : <ShipmentsStatusBadge status={cardStatus(shipment)} className="whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium" />,
     service: <div className="flex items-center gap-2">
       {isSelfDelivery(shipment.metadata)
         ? <img src={p`/bamboi_icon.png`} width={20} height={20} alt="Own delivery" className="rounded" />
@@ -629,7 +642,7 @@ const ShipmentRow = React.memo(function ShipmentRow({
       onFocus={schedulePrefetch}
       onBlur={cancelPrefetch}
       data-state={selected ? "selected" : undefined}
-      className={`cursor-pointer ${selected ? "bg-blue-50 hover:bg-blue-50" : shipment.status === "cancelled" ? "bg-gray-50/70 text-gray-400 hover:bg-gray-100" : "hover:bg-gray-50"}`}
+      className={`cursor-pointer ${selected ? "bg-blue-50 hover:bg-blue-50" : shipment.status === "cancelled" ? "bg-gray-50/70 text-gray-400 hover:bg-gray-100" : "hover:bg-gray-50"}${replaced && !selected ? " opacity-50" : ""}`}
     >
       <TableCell className="selector sticky-left select-none text-center">
         <Checkbox aria-label={`Select ${orderRef}`} checked={selected} onCheckedChange={(checked) => onToggle(checked as boolean, shipment.id)} onClick={(event) => onSelectorClick(event, shipment.id)} />
@@ -998,6 +1011,13 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
   const holdBadgeLabel = holdCount == null ? undefined : `${holdCount}`;
   const reviewCount = badgeCounts.data?.review.page_info.count;
   const reviewBadgeLabel = reviewCount == null ? undefined : `${reviewCount}`;
+  // The pipeline cards after the print run. They had no count because the
+  // consolidated badge query only covered the three worklists; it now
+  // counts these with the same filters the cards query.
+  const countBadge = (count?: number) => (count == null ? undefined : `${count}`);
+  const pickedBadge = countBadge(badgeCounts.data?.picked?.page_info.count);
+  const shippedBadge = countBadge(badgeCounts.data?.shipped?.page_info.count);
+  const deliveredBadge = countBadge(badgeCounts.data?.delivered?.page_info.count);
 
   // The cards follow the shipment lifecycle left-to-right: fix addresses
   // (Needs Attention) → clean drafts (Complete) → parked drafts (On hold) →
@@ -1074,16 +1094,19 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
       // the card shows (it used to count every draft, then hide most).
       label: "Picked",
       value: ["created", "draft", PICKED_SENTINEL],
+      badge: pickedBadge,
       hint: "Labeled, waiting for the carrier",
     },
     {
       label: "Shipped",
       value: ["shipped", "in_transit", "out_for_delivery"],
+      badge: shippedBadge,
       hint: "On the road",
     },
     {
       label: "Delivered",
       value: ["delivered"],
+      badge: deliveredBadge,
     },
     // The three buckets below are where shipments end up when they leave
     // the line — the timeline draws them on a branch under the track.
@@ -1945,6 +1968,18 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
     if (appliedSearchParams.current === searchParamsString) return;
     appliedSearchParams.current = searchParamsString;
     updateFilter();
+  }, [searchParamsString]);
+  // Remember the card for the shipment page's "Shipments" link (per tab),
+  // so going back lands on the same filter instead of All.
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(
+        LAST_SHIPMENTS_QUERY_KEY,
+        rememberableShipmentsQuery(searchParamsString),
+      );
+    } catch {
+      // Storage unavailable (private mode, blocked): back goes to All.
+    }
   }, [searchParamsString]);
   useEffect(() => {
     updatedSelection(selection, visibleShipments);

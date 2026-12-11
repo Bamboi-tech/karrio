@@ -36,9 +36,12 @@ export const ShipmentPreviewSheet = ({ children }: ShipmentPreviewSheetComponent
   const [isActive, setIsActive] = useState<boolean>(false);
   const [key, setKey] = useState<string>(`shipment-${Date.now()}`);
   const [shipmentId, setShipmentId] = useState<string>();
+  // Kept here, not in the shipment page: every swap remounts the page (key).
+  const [rebuilt, setRebuilt] = useState<boolean>(false);
 
-  const previewShipment = useCallback((shipmentId: string) => {
+  const previewShipment = useCallback((shipmentId: string, options?: { rebuilt?: boolean }) => {
     setShipmentId(shipmentId);
+    setRebuilt(Boolean(options?.rebuilt));
     setIsActive(true);
     setKey(`shipment-${Date.now()}`);
     addUrlParam("modal", shipmentId);
@@ -46,6 +49,7 @@ export const ShipmentPreviewSheet = ({ children }: ShipmentPreviewSheetComponent
 
   const dismiss = (_?: any) => {
     setShipmentId(undefined);
+    setRebuilt(false);
     setIsActive(false);
     setKey(`shipment-${Date.now()}`);
     removeUrlParam("modal");
@@ -92,6 +96,7 @@ export const ShipmentPreviewSheet = ({ children }: ShipmentPreviewSheetComponent
                   shipmentId={shipmentId}
                   isPreview={true}
                   isSheet={true}
+                  arrivedFromRebuild={rebuilt}
                 />
               )}
             </div>

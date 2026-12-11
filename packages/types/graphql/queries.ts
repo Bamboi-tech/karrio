@@ -4102,5 +4102,8 @@ export const GET_SHIPMENT_BADGE_COUNTS = gql`
     today: shipments(filter: {warehouse_view: "today", first: 1}) { page_info { count } }
     hold: shipments(filter: {status: [draft], metadata_key: "shopify_hold", first: 1}) { page_info { count } }
     review: shipments(filter: {status: [draft], metadata_key: "address_review_required", first: 1}) { page_info { count } }
+    picked: shipments(filter: {status: [created, draft], warehouse_view: "picked", first: 1}) { page_info { count } }
+    shipped: shipments(filter: {status: [shipped, in_transit, out_for_delivery], first: 1}) { page_info { count } }
+    delivered: shipments(filter: {status: [delivered], first: 1}) { page_info { count } }
   }
 `;

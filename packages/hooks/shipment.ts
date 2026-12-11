@@ -55,6 +55,10 @@ import {
   useQueryScope,
 } from "./karrio";
 import { useShipmentListScope } from "./shipment-list-preferences";
+import {
+  nextInNeedsAttentionFilter,
+  nextInWorklist,
+} from "@karrio/lib/shipment-navigation";
 import { ShipmentType } from "@karrio/types";
 import { useSearchParams } from "next/navigation";
 import React from "react";
@@ -481,6 +485,35 @@ export function useShipmentBadgeCounts(
     staleTime: STALE_TIME,
     onError,
   });
+}
+
+// The order after `currentId` on the Needs Attention card, for the shipment
+// page's "Next" button: the card's filter in the board's own sort (from the
+// view cookie the board writes). Keyed under ["shipments", ...] so every
+// shipment mutation refetches it, and per shipment so it never answers for
+// the page before.
+export function useNextInNeedsAttention(currentId: string, enabled: boolean) {
+  const karrio = useKarrio();
+  const viewScope = useShipmentListScope();
+  const orderBy =
+    enabled && viewScope && typeof document !== "undefined"
+      ? readShipmentListCookie(viewScope).preferences.sort
+      : "";
+  const filter = parseShipmentFilter(nextInNeedsAttentionFilter(orderBy));
+  const { queryFn } = shipmentsQuery(karrio, filter, "list");
+  const query = useAuthenticatedQuery({
+    queryKey: ["shipments", "next-needs-attention", currentId, filter],
+    queryFn,
+    enabled,
+    staleTime: STALE_TIME,
+    onError,
+  });
+  return enabled
+    ? nextInWorklist(
+        (query.data?.shipments.edges || []).map(({ node }) => node.id),
+        currentId,
+      )
+    : null;
 }
 
 // Warms the board's default first page and its card counts from somewhere

@@ -26,7 +26,7 @@ import {
 } from "@karrio/ui/components/address-validation-badge";
 import { ShipmentPreviewSheetContext } from "@karrio/ui/components/shipment-preview-context";
 import { useAppMode } from "@karrio/hooks/app-mode";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowRight,
   Check,
@@ -37,7 +37,7 @@ import {
 } from "lucide-react";
 import { ParcelDescription } from "@karrio/ui/components/parcel-description";
 import { ActivityTimeline } from "@karrio/ui/components/activity-timeline";
-import { useShipment, useShipmentMutation } from "@karrio/hooks/shipment";
+import { useNextInNeedsAttention, useShipment, useShipmentMutation } from "@karrio/hooks/shipment";
 import { CarrierImage } from "@karrio/ui/core/components/carrier-image";
 import { RecentActivity } from "@karrio/ui/components/recent-activity";
 import { CopiableLink } from "@karrio/ui/components/copiable-link";
@@ -51,6 +51,15 @@ import { describeAlsoReleases } from "@karrio/ui/components/address-confirmation
 import { useBamboiFeatures } from "@karrio/hooks/bamboi-features";
 import { useNotifier } from "@karrio/ui/core/components/notifier";
 import { formatDateTime, formatRef, isNone, p } from "@karrio/lib";
+import {
+  LAST_SHIPMENTS_QUERY_KEY,
+  REBUILT_PARAM,
+  isInNeedsAttention,
+  needsAttentionHref,
+  searchWithout,
+  shipmentOrderLabel,
+  shipmentsBackHref,
+} from "@karrio/lib/shipment-navigation";
 import { useLoader } from "@karrio/ui/core/components/loader";
 import { AppLink } from "@karrio/ui/core/components/app-link";
 import { DocumentUploadData } from "@karrio/types/rest/api";
@@ -95,10 +104,13 @@ export const ShipmentComponent = ({
   shipmentId,
   isPreview,
   isSheet,
+  arrivedFromRebuild: rebuiltInSheet,
 }: {
   shipmentId: string;
   isPreview?: boolean;
   isSheet?: boolean;
+  // Set by the preview sheet when it swapped to the draft the ERP rebuilt.
+  arrivedFromRebuild?: boolean;
 }): JSX.Element => {
   const notifier = useNotifier();
   const { setLoading } = useLoader();
@@ -139,13 +151,61 @@ export const ShipmentComponent = ({
   const router = useRouter();
   const { basePath } = useAppMode();
   const { previewShipment } = React.useContext(ShipmentPreviewSheetContext);
-  const openShipment = (id: string) => {
+  const openShipment = (id: string, rebuilt = false) => {
     if (isPreview && typeof previewShipment === "function") {
-      previewShipment(id);
+      previewShipment(id, { rebuilt });
     } else {
-      router.push(p`${basePath}/shipments/${id}`);
+      router.push(
+        rebuilt
+          ? p`${basePath}/shipments/${id}?rebuilt=1`
+          : p`${basePath}/shipments/${id}`,
+      );
     }
   };
+
+  // "Shipments" leads back to the card the list was on (the board keeps
+  // its last filter per tab), not always to All. Read after mount: the
+  // server render has no sessionStorage.
+  const [backHref, setBackHref] = React.useState("/shipments");
+  React.useEffect(() => {
+    try {
+      setBackHref(
+        shipmentsBackHref(window.sessionStorage.getItem(LAST_SHIPMENTS_QUERY_KEY)),
+      );
+    } catch {
+      // Storage unavailable (private mode, blocked): the plain board.
+    }
+  }, []);
+
+  // A draft this page opened because the ERP rebuilt the one being
+  // corrected: the address work on it is done, so the page offers the way
+  // back to the worklist. The preview sheet remounts this page on every
+  // swap, so it hands the fact in as a prop; the full page carries
+  // ?rebuilt=1 across the navigation, notes it for this id and drops the
+  // param so a reload or a copied link does not repeat the banner.
+  const searchParams = useSearchParams();
+  const rebuiltParam = searchParams.get(REBUILT_PARAM) === "1";
+  const [rebuiltPageId, setRebuiltPageId] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    if (!rebuiltParam || isPreview) return;
+    setRebuiltPageId(entity_id);
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${searchWithout(window.location.search, REBUILT_PARAM)}`,
+    );
+  }, [rebuiltParam, entity_id, isPreview]);
+  const arrivedFromRebuild =
+    Boolean(rebuiltInSheet) || rebuiltPageId === entity_id || rebuiltParam;
+
+  // "Next in Needs Attention": the worklist order after this one, in the
+  // board's sort. Only asked for when the page is in that worklist's context.
+  const inWorklistContext =
+    arrivedFromRebuild || (shipment ? isInNeedsAttention(shipment) : false);
+  const nextInNeedsAttention = useNextInNeedsAttention(
+    entity_id,
+    inWorklistContext,
+  );
 
   // Following the ERP. Set the moment this page has reason to expect the
   // draft to be replaced: a saved correction is being validated
@@ -201,7 +261,7 @@ export const ShipmentComponent = ({
       message:
         "ERPNext validated the address and rebuilt the shipment. Opened the new draft.",
     });
-    openShipment(replacement);
+    openShipment(replacement, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [followingSince, replacement]);
   // Disabled until the shipment names a tracker: without the guard the
@@ -392,6 +452,7 @@ export const ShipmentComponent = ({
   React.useEffect(() => {
     setLoading(query.isFetching);
   }, [query.isFetching]);
+  const orderLabel = shipment ? shipmentOrderLabel(shipment) : null;
 
   return (
     <>
@@ -403,7 +464,7 @@ export const ShipmentComponent = ({
           <div className="flex justify-between items-start gap-4">
             <div className="space-y-2 flex-1">
               <AppLink
-                href="/shipments"
+                href={backHref}
                 className="text-sm font-semibold text-blue-600 tracking-wide hover:text-blue-800 transition-colors duration-150 flex items-center gap-1"
               >
                 Shipments <ChevronRight className="h-3 w-3" />
@@ -427,7 +488,47 @@ export const ShipmentComponent = ({
                   )}
                 </div>
                 <ShipmentsStatusBadge status={shipment.status} />
+                {orderLabel && (
+                  <span
+                    className="text-lg font-semibold text-gray-700"
+                    title="Order"
+                  >
+                    {orderLabel}
+                  </span>
+                )}
               </div>
+
+              {arrivedFromRebuild && (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center gap-2 rounded border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-900"
+                >
+                  <span>
+                    This is the rebuilt draft
+                    {orderLabel ? ` for ${orderLabel}` : ""}.
+                  </span>
+                  <AppLink
+                    href={needsAttentionHref()}
+                    className="font-semibold underline"
+                  >
+                    Back to Needs Attention
+                  </AppLink>
+                </div>
+              )}
+
+              {nextInNeedsAttention && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8"
+                  onClick={() => {
+                    openShipment(nextInNeedsAttention);
+                  }}
+                >
+                  Next in Needs Attention
+                  <ChevronRight className="ml-1 h-3 w-3" />
+                </Button>
+              )}
 
               {/* Mobile ShipmentMenu - positioned after cost/currency line */}
               <div

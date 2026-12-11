@@ -91,3 +91,39 @@ class TestWarehouseWorklist(GraphTestCase):
         self.assertResponseNoErrors(response)
         self.assertEqual(response.data["data"]["today"]["page_info"]["count"], 1)
         self.assertEqual(response.data["data"]["hold"]["page_info"]["count"], 1)
+
+
+class TestHideReplacedDrafts(GraphTestCase):
+    def shipment(self, metadata=None, status="draft"):
+        return manager.Shipment.objects.create(
+            created_by=self.user, status=status, test_mode=False,
+            payment={"currency": "EUR", "paid_by": "sender"}, metadata=metadata or {},
+        )
+
+    def page(self, **filter):
+        response = self.query(QUERY, operation_name="worklist", variables={
+            "filter": {"first": 2, **filter},
+        })
+        self.assertResponseNoErrors(response)
+        return response.data["data"]["shipments"]
+
+    def test_hides_only_cancelled_drafts_with_a_replacement(self):
+        # Seen 3-12: every corrected order showed a second "cancelled" row
+        # on the All card, the draft the ERP voided and rebuilt.
+        rebuilt = self.shipment({"address_review_required": True})
+        self.shipment({"replaced_by_shipment": rebuilt.id}, status="cancelled")
+        kept = {
+            rebuilt.id,
+            self.shipment(status="cancelled").id,
+            # Only a cancelled row is history; a live one is never hidden.
+            self.shipment({"replaced_by_shipment": "shp_x"}).id,
+        }
+        first = self.page(hide_replaced=True)
+        rest = self.page(hide_replaced=True, offset=2)
+        # Filtered before pagination: the count holds only the rows shown.
+        self.assertEqual(first["page_info"], {"count": 3, "has_next_page": True})
+        self.assertEqual(
+            {e["node"]["id"] for e in first["edges"] + rest["edges"]}, kept
+        )
+        self.assertEqual(self.page()["page_info"]["count"], 4)
+        self.assertEqual(self.page(hide_replaced=False)["page_info"]["count"], 4)

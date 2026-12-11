@@ -1219,6 +1219,9 @@ export interface shipment_badge_counts {
   today: shipment_badge_counts_shipments;
   hold: shipment_badge_counts_shipments;
   review: shipment_badge_counts_shipments;
+  picked: shipment_badge_counts_shipments;
+  shipped: shipment_badge_counts_shipments;
+  delivered: shipment_badge_counts_shipments;
 }
 
 
@@ -6629,6 +6632,7 @@ export interface LogFilter {
 export interface ShipmentFilter {
   order_by?: string | null;
   warehouse_view?: string | null;
+  hide_replaced?: boolean | null;
   offset?: number | null;
   first?: number | null;
   keyword?: string | null;

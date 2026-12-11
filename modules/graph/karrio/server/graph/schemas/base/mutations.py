@@ -1117,6 +1117,7 @@ def _notify_recipient_updated(
     carrier is contacted. The event is emitted only after the draft update has
     succeeded and carries both sides for audit/debugging.
     """
+    from karrio.server.core.erp_gate import dashboard_user_name
     from karrio.server.events import tasks
     from karrio.server.events.serializers import EventTypes
 
@@ -1133,6 +1134,12 @@ def _notify_recipient_updated(
     data = {
         **manager_serializers.Shipment(shipment).data,
         "previous_recipient": previous_recipient,
+        # Bamboi fork: who saved the correction, from the authenticated
+        # request (never from the input). The ERP applies it as its webhook
+        # user, so without this its audit could only say "Administrator".
+        # A name, never the e-mail address: this payload is kept in the event
+        # log and sent in every webhook delivery.
+        "recipient_updated_by": dashboard_user_name(request.user),
     }
     tasks.notify_webhooks(
         EventTypes.shipment_recipient_updated.value,
@@ -1179,6 +1186,8 @@ class ChangeShipmentStatusMutation(utils.BaseMutation):
 
         update_fields = ["status"]
         if reason:
+            from karrio.server.core.erp_gate import dashboard_user_name
+
             # The audit record rides on the shipment itself, where the
             # dashboard already reads metadata. Deliberately one key that is
             # overwritten per override: the full history lives in the ERP's
@@ -1188,8 +1197,10 @@ class ChangeShipmentStatusMutation(utils.BaseMutation):
                 "status_override": {
                     "status": str(input["status"]),
                     "reason": reason,
-                    "by": getattr(info.context.request.user, "email", None)
-                    or str(info.context.request.user),
+                    # A name, never the e-mail address: shipment metadata
+                    # rides along in every webhook and event (CU-1248uf4cnuw).
+                    "by": dashboard_user_name(info.context.request.user)
+                    or "unknown",
                     "at": timezone.now().isoformat(),
                 },
             }

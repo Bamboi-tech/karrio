@@ -272,9 +272,56 @@ ERP_SHIPMENT_ACTIONS = {
     # the relay adds no judgement of its own.
     "confirm_address": ("reason",),
     "get_address_review": (),
+    # Read-only: the other orders a confirmation would release, named in the
+    # "Address is correct" dialog before the press.
+    "get_confirmation_scope": (),
     "undo_delivery_outcome": (),
 }
 RUN_DOC_METHOD_PATH = "/api/method/karrio_shipping.api.gates.run_shipment_action"
+
+# Actions whose audit entry in the ERP is written under the relay's API user
+# (karrio-dashboard@bamboi.eu), mapped to the argument that lands on the
+# record. The relay appends the signed-in dashboard user to it, so the record
+# says which person confirmed — not only which service account relayed it.
+# Server-side only: the dashboard cannot send or override this.
+ERP_ACTOR_STAMPED_ARGS = {"confirm_address": "reason"}
+
+
+def dashboard_user_name(user) -> str | None:
+    """The name Karrio may keep or pass on for a dashboard user: the display
+    name (``full_name``), else the part of the e-mail address before the @.
+
+    Never the full address (decision 2026-12-10, CU-1248uf4cnuw): whatever
+    names a user in an event or in shipment metadata stays in Karrio's event
+    log and goes out in every webhook delivery. The full address reaches the
+    ERP's audit only over the direct relay call (``attribute_dashboard_actor``),
+    and the ERP hands names, not addresses, back to Karrio."""
+    name = str(getattr(user, "full_name", None) or "").strip() or str(
+        getattr(user, "email", None) or ""
+    )
+    return name.split("@", 1)[0].strip() or None
+
+
+def attribute_dashboard_actor(action: str, arguments: dict, actor: str = None) -> dict:
+    """Return ``arguments`` with the dashboard user appended to the audited
+    argument of ``action`` ("<reason> (confirmed by <actor> via Karrio)").
+
+    ``actor`` is the signed-in user's e-mail address. It travels only in this
+    direct call to the ERP, which keeps it in its own audit (the Address's
+    note and comment, the Sync Log, the order timeline). Karrio does not store
+    the outgoing request, and the ERP replaces every e-mail address with a
+    name in what it hands back: the answer below (which Karrio's API log
+    keeps) and the shipment metadata it writes (karrio_shipping
+    ``integration.names.names_for_karrio``).
+
+    Unchanged when the action is not stamped, no actor is known, or the
+    argument is empty — an empty reason must still reach the ERP empty, so the
+    ERP refuses it instead of accepting the stamp as the reason."""
+    field = ERP_ACTOR_STAMPED_ARGS.get(action)
+    text = str(arguments.get(field) or "").strip() if field else ""
+    if not field or not actor or not text:
+        return arguments
+    return {**arguments, field: f"{text} (confirmed by {actor} via Karrio)"}
 
 
 def _erp_error_message(response) -> str:
@@ -294,13 +341,17 @@ def _erp_error_message(response) -> str:
     return "ERP refused the action."
 
 
-def run_erp_shipment_action(shipment, action: str, args: dict = None) -> dict:
+def run_erp_shipment_action(
+    shipment, action: str, args: dict = None, actor: str = None
+) -> dict:
     """Relay one warehouse action to the ERP's Karrio Shipment document.
 
     ``args`` carries the method arguments for the actions that take any
     (``record_delivery_outcome``); it is validated against
     ``ERP_SHIPMENT_ACTIONS`` so a caller can never reach an ERP method or an
-    ERP argument the fork did not whitelist.
+    ERP argument the fork did not whitelist. ``actor`` is the signed-in
+    dashboard user, appended server-side to audited arguments (see
+    ``ERP_ACTOR_STAMPED_ARGS``); it never comes from the request body.
 
     Returns ``{"message": <ERP's own success message>}``, plus whatever extra
     keys the ERP method chose to return next to its message. Raises with the
@@ -331,6 +382,8 @@ def run_erp_shipment_action(shipment, action: str, args: dict = None) -> dict:
             code="erp_action_invalid_args",
             status_code=400,
         )
+
+    arguments = attribute_dashboard_actor(action, arguments, actor)
 
     metadata = getattr(shipment, "metadata", None) or {}
     docname = metadata.get("karrio_shipment")

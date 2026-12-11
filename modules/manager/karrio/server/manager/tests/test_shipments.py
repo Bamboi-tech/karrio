@@ -2283,6 +2283,19 @@ class TestShipmentERPAction(TestShipmentFixture):
             {"outcome": "delivered", "note": "left with neighbour"},
         )
 
+    def test_the_signed_in_user_is_passed_as_actor(self):
+        # Not the body: a caller cannot name someone else as the actor.
+        with patch("karrio.server.core.erp_gate.run_erp_shipment_action") as run_action:
+            run_action.return_value = {"message": "Address confirmed."}
+            response = self.client.post(
+                self._url("confirm-address"),
+                data=dict(reason="Verified via Street View", actor="someone@else"),
+                format="json",
+            )
+
+        self.assertResponseNoErrors(response)
+        self.assertEqual(run_action.call_args[1]["actor"], self.user.email)
+
     def test_parameterless_action_forwards_no_arguments(self):
         with patch("karrio.server.core.erp_gate.run_erp_shipment_action") as run_action:
             run_action.return_value = {"message": "Shipment cancelled."}

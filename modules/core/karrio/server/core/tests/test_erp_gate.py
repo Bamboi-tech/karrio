@@ -446,6 +446,68 @@ class TestShipmentActionRelay(TestCase):
                     expected["args"] = {}
                 self.assertEqual(kwargs["json"], expected)
 
+    def test_confirm_address_reason_names_the_dashboard_user(self):
+        with mock.patch.object(
+            erp_gate.requests,
+            "post",
+            return_value=_response(payload={"message": "Done."}),
+        ) as post:
+            erp_gate.run_erp_shipment_action(
+                _shipment(ERP_META),
+                "confirm_address",
+                args={"reason": "Verified via Street View"},
+                actor="operator@example.com",
+            )
+        _args, kwargs = post.call_args
+        self.assertEqual(
+            kwargs["json"]["args"],
+            {
+                "reason": "Verified via Street View "
+                "(confirmed by operator@example.com via Karrio)"
+            },
+        )
+
+    def test_confirmation_scope_is_relayed_read_only_without_arguments(self):
+        self.assertEqual(erp_gate.ERP_SHIPMENT_ACTIONS["get_confirmation_scope"], ())
+        scope = {"also_releases": [{"sales_order": "SO-2", "order_number": "#2"}]}
+        with mock.patch.object(
+            erp_gate.requests,
+            "post",
+            return_value=_response(payload={"message": scope}),
+        ) as post:
+            result = erp_gate.run_erp_shipment_action(
+                _shipment(ERP_META), "get_confirmation_scope", actor="op@example.com"
+            )
+        self.assertEqual(result["also_releases"], scope["also_releases"])
+        self.assertEqual(
+            post.call_args[1]["json"],
+            {"karrio_shipment_id": "shp_test123", "action": "get_confirmation_scope"},
+        )
+
+    def test_empty_reason_is_not_filled_by_the_actor_stamp(self):
+        # The ERP refuses an empty reason; the stamp must not become one.
+        self.assertEqual(
+            erp_gate.attribute_dashboard_actor(
+                "confirm_address", {"reason": "  "}, "operator@example.com"
+            ),
+            {"reason": "  "},
+        )
+
+    def test_actor_is_not_added_to_other_actions_or_without_a_user(self):
+        args = {"outcome": "delivered", "note": "left at door"}
+        self.assertEqual(
+            erp_gate.attribute_dashboard_actor(
+                "record_delivery_outcome", args, "operator@example.com"
+            ),
+            args,
+        )
+        self.assertEqual(
+            erp_gate.attribute_dashboard_actor(
+                "confirm_address", {"reason": "Verified via Kadaster/BAG"}, None
+            ),
+            {"reason": "Verified via Kadaster/BAG"},
+        )
+
     def test_dashboard_spellings_resolve_to_whitelisted_actions(self):
         """The route translates kebab-case; every dashboard spelling must land
         on a whitelisted snake_case action."""
@@ -484,6 +546,34 @@ class TestShipmentActionRelay(TestCase):
                 )
         post.assert_not_called()
         self.assertEqual(caught.exception.status_code, 400)
+
+
+class TestDashboardUserName(TestCase):
+    """Karrio keeps and passes on a person's name, never the e-mail address:
+    whatever names a user in an event lands in the event log and every
+    webhook delivery (decision 2026-12-10, CU-1248uf4cnuw)."""
+
+    def _user(self, email="rico@bamboi.eu", full_name=""):
+        return SimpleNamespace(email=email, full_name=full_name)
+
+    def test_the_display_name_is_used_when_set(self):
+        self.assertEqual(
+            erp_gate.dashboard_user_name(self._user(full_name="  Rico ")), "Rico"
+        )
+
+    def test_without_a_display_name_the_part_before_the_at_is_used(self):
+        self.assertEqual(erp_gate.dashboard_user_name(self._user()), "rico")
+
+    def test_a_display_name_that_is_an_address_is_cut_at_the_at(self):
+        self.assertEqual(
+            erp_gate.dashboard_user_name(self._user(full_name="rico@bamboi.eu")),
+            "rico",
+        )
+
+    def test_no_user_or_no_address_gives_no_name(self):
+        self.assertIsNone(erp_gate.dashboard_user_name(None))
+        self.assertIsNone(erp_gate.dashboard_user_name(self._user(email="")))
+        self.assertIsNone(erp_gate.dashboard_user_name(SimpleNamespace()))
 
 
 @override_settings(ERP_GATE_URL="https://erp.test", ERP_GATE_TOKEN="key:secret")

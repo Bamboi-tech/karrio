@@ -74,6 +74,7 @@ class TestChangeShipmentStatus(GraphTestCase):
         self.assertEqual(override["reason"], "Doos kwam retour aan de balie")
         self.assertEqual(override["status"], "delivery_failed")
         self.assertTrue(override["by"])
+        self.assertNotIn("@", override["by"])
         self.assertTrue(override["at"])
         # The pre-existing metadata survives the audit write.
         self.assertEqual(self.shipment.metadata["sales_order"], "SO-TEST")

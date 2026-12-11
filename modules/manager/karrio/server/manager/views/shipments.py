@@ -340,6 +340,11 @@ class ShipmentERPAction(APIView):
             shipment,
             action.replace("-", "_"),
             args=request.data or None,
+            # Who pressed the button; the ERP only sees the relay's API user.
+            # The full address goes to the ERP's audit over this direct call
+            # only; the answer coming back carries names (see
+            # erp_gate.attribute_dashboard_actor).
+            actor=getattr(request.user, "email", None),
         )
 
         return Response(result)

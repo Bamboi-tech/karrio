@@ -75,6 +75,20 @@ export const AddressEditDialog = ({
     setCurrentAddress(address || {});
   }, [address]);
 
+  // Open a delivery correction on the street line, the field it is about.
+  // Country leads that form but is nearly always right already, and
+  // landing there selected its text for the next keystroke to replace.
+  const contentRef = React.useRef<HTMLDivElement>(null);
+  const focusStreet = (event: Event) => {
+    if (mode !== "delivery") return;
+    const street = contentRef.current?.querySelector<HTMLInputElement>(
+      'input[name="address_line1"]',
+    );
+    if (!street) return;
+    event.preventDefault();
+    street.focus();
+  };
+
   const handleSubmit = async (data: Partial<AddressType>) => {
     try {
       setSaveError(null);
@@ -200,6 +214,8 @@ export const AddressEditDialog = ({
         }}
       >
         <DialogContent
+          ref={contentRef}
+          onOpenAutoFocus={focusStreet}
           className={`${reviewEnabled ? "max-w-4xl" : "max-w-2xl"} max-h-[90vh] flex flex-col`}
         >
           <DialogHeader className="sticky top-0 bg-white z-10 pb-4 border-b">

@@ -241,3 +241,62 @@ export const shipmentListFilter = (
   view: Pick<ShipmentListView, "preferences" | "first">,
 ): ShipmentFilter =>
   initialShipmentFilter(shipmentListDefaults(view), searchParams);
+
+// The Order cell of the list, top to bottom: the shop's order number (what
+// the customer and the warehouse quote), the ERP sales order (or the
+// shipment reference) and the Karrio shipment. A number shows once; the
+// shipment id is the last resort.
+export const shipmentOrderReferences = (
+  metadata: Record<string, unknown> | null | undefined,
+  reference: string | null | undefined,
+  id: string,
+): string[] => {
+  const references = [
+    metadata?.shopify_order_number,
+    metadata?.sales_order || reference,
+    metadata?.karrio_shipment,
+  ].filter((value): value is string => typeof value === "string" && !!value);
+  const unique = Array.from(new Set(references));
+  return unique.length > 0 ? unique : [id];
+};
+
+// The Delivery method cell of the list: the customer's checkout choice on
+// top ("PostNL", mirrored by the ERP as metadata.shipping_method) and, in
+// grey under it, the broker that books the label. More brokers are coming,
+// so the broker stays visible instead of folding into one truncated
+// "Monta → PostNL" line; that whole route is the tooltip. Older drafts miss
+// the checkout choice until their next metadata mirror and name the broker
+// alone. Own delivery and the external warehouse have no broker. Rows the
+// ERP does not route (no fulfilment_mode) return null and keep Karrio's own
+// service rendering.
+export type ShipmentDeliveryRoute = {
+  method: string;
+  broker: string | null;
+  label: string;
+};
+
+const BROKERLESS_ROUTES: Record<string, string> = {
+  self_delivery: "Eigen bezorging",
+  external: "External (DHL)",
+};
+const DEFAULT_BROKER = "Monta";
+
+export const shipmentDeliveryRoute = (
+  metadata: Record<string, unknown> | null | undefined,
+): ShipmentDeliveryRoute | null => {
+  const mode = metadata?.fulfilment_mode;
+  if (typeof mode !== "string" || !mode) return null;
+  const brokerless = BROKERLESS_ROUTES[mode];
+  if (brokerless) return { method: brokerless, broker: null, label: brokerless };
+  const method =
+    typeof metadata?.shipping_method === "string"
+      ? metadata.shipping_method.trim()
+      : "";
+  return method
+    ? {
+        method,
+        broker: DEFAULT_BROKER,
+        label: `${DEFAULT_BROKER} → ${method}`,
+      }
+    : { method: DEFAULT_BROKER, broker: null, label: DEFAULT_BROKER };
+};

@@ -94,7 +94,9 @@ import {
   SHIPMENT_PAGE_SIZE_OPTIONS,
   ShipmentListView,
   isFailedShipmentsView,
+  shipmentDeliveryRoute,
   shipmentListDefaults,
+  shipmentOrderReferences,
   writeShipmentListCookie,
 } from "@karrio/lib/shipment-list";
 import { useShipmentListScope } from "@karrio/hooks/shipment-list-preferences";
@@ -261,21 +263,6 @@ const ERP_DRAFT_CARDS: Record<string, string> = {
 };
 const erpDraftCard = (metadata: unknown): string | null =>
   ERP_DRAFT_CARDS[getERPStatus(metadata) || ""] || null;
-
-// The route line: the one fact that decides how a row ships, rendered once in
-// the service column. "Monta → PostNL" is the ERP-mirrored checkout choice
-// (metadata.shipping_method); older drafts miss that key until their next
-// metadata mirror and read plain "Monta". Non-ERP rows return null and keep
-// Karrio's own service rendering.
-const routeLabel = (metadata: unknown): string | null => {
-  const values = (metadata || {}) as Record<string, unknown>;
-  const mode = values[FULFILMENT_MODE_KEY] as string | undefined;
-  if (!mode) return null;
-  if (mode === "self_delivery") return "Eigen bezorging";
-  if (mode === "external") return "External (DHL)";
-  const method = (values["shipping_method"] as string | undefined)?.trim();
-  return method ? `Monta → ${method}` : "Monta";
-};
 
 // The name the warehouse actually works with. Karrio ids mean nothing on the
 // floor, so batch reports quote the Shopify order number and fall back to the
@@ -585,7 +572,6 @@ const ShipmentRow = React.memo(function ShipmentRow({
   onSelectorClick: (event: React.MouseEvent, id: string) => void;
 }) {
   const rate = getRate(shipment);
-  const route = routeLabel(shipment.metadata);
   const carrier =
     shipment.selected_rate_carrier ||
     getCarrier(rate, userConnections, systemConnections);
@@ -598,8 +584,9 @@ const ShipmentRow = React.memo(function ShipmentRow({
   };
   React.useEffect(() => () => clearTimeout(prefetchTimer.current), []);
   const metadata = (shipment.metadata || {}) as Record<string, string>;
-  const salesOrderRef = metadata.sales_order || shipment.reference;
-  const orderRef = metadata.shopify_order_number || salesOrderRef || shipment.id;
+  const route = shipmentDeliveryRoute(metadata);
+  const orderRefs = shipmentOrderReferences(metadata, shipment.reference, shipment.id);
+  const orderRef = orderRefs[0];
   const review = getAddressReview(shipment.metadata, shipment.meta);
   // A draft the ERP voided and rebuilt after an address correction. It is
   // history, not a second cancellation: named as such and pushed further
@@ -608,12 +595,13 @@ const ShipmentRow = React.memo(function ShipmentRow({
   // they still show, e.g. with ?hide_replaced=false.
   const replaced = isReplacedDraft(shipment);
   const cells: Record<ShipmentColumnId, React.ReactNode> = {
-    reference: <div className="flex items-center gap-2"><button type="button" onClick={preview} className="block text-left text-gray-900 hover:underline" style={{ lineHeight: "15px" }}>
-      {metadata.shopify_order_number && <span className="block text-xs font-bold">{metadata.shopify_order_number}</span>}
-      {salesOrderRef && <span className="block text-xs font-normal">{salesOrderRef}</span>}
-      {metadata.karrio_shipment && <span className="block text-xs font-normal text-gray-400">{metadata.karrio_shipment}</span>}
-      {!metadata.shopify_order_number && !salesOrderRef && !metadata.karrio_shipment && shipment.id}
-    </button>{review && <AddressReviewPopover shipment={shipment} onEdit={preview} />}</div>,
+    // Two lines: the order number, then the ERP and Karrio numbers in grey.
+    // The address pin lives in the Address check column; it only shows here
+    // when that column is hidden.
+    reference: <div className="flex items-center gap-2"><button type="button" onClick={preview} title={orderRefs.join(" · ")} className="block min-w-0 max-w-[180px] text-left text-gray-900 hover:underline" style={{ lineHeight: "15px" }}>
+      <span className="block truncate text-xs font-semibold">{orderRefs[0]}</span>
+      {orderRefs.length > 1 && <span className="block truncate text-[11px] font-normal text-gray-500">{orderRefs.slice(1).join(" · ")}</span>}
+    </button>{review && !columns.includes("address") && <AddressReviewPopover shipment={shipment} onEdit={preview} />}</div>,
     date: <span title={formatDateTime(shipment.created_at, timeZone)}>{formatDateTime(shipment.created_at, timeZone)}</span>,
     updated: <span>{formatDateTime(shipment.updated_at, timeZone)}</span>,
     recipient: <span className="block max-w-[220px] truncate" title={formatAddressShort(shipment.recipient as AddressType)}>{shipment.recipient?.person_name || shipment.recipient?.company_name || "—"}</span>,
@@ -624,7 +612,14 @@ const ShipmentRow = React.memo(function ShipmentRow({
       {isSelfDelivery(shipment.metadata)
         ? <img src={p`/bamboi_icon.png`} width={20} height={20} alt="Own delivery" className="rounded" />
         : <CarrierImage carrier_name={shipment.meta?.custom_carrier_name || shipment.meta?.carrier || rate.meta?.rate_provider || rate.carrier_name || formatCarrierSlug(appName)} height={20} width={20} containerClassName="shrink-0" text_color={(carrier as ConnectionLike)?.config?.text_color} background={(carrier as ConnectionLike)?.config?.brand_color} />}
-      <span className="max-w-[180px] truncate" title={route || rate.service || ""}>{route || (rate.service ? formatRef(rate.service) : "Not assigned")}</span>
+      {/* Two lines like the Order cell: the checkout choice, then the broker
+          in grey. shrink-0 keeps the table from squeezing the text into an
+          ellipsis; only a name past 180px is cut, the tooltip has it all.
+          Plain divs, not span.block: Bulma's .block adds a bottom margin. */}
+      <div className="shrink-0 max-w-[180px]" title={route?.label || rate.service || ""}>
+        <div className="truncate leading-[15px]">{route?.method || (rate.service ? formatRef(rate.service) : "Not assigned")}</div>
+        {route?.broker && <div className="truncate text-[11px] leading-[14px] text-gray-500">via {route.broker}</div>}
+      </div>
     </div>,
     address: review ? <AddressReviewPopover shipment={shipment} onEdit={preview} /> : <span className="text-gray-400">—</span>,
     destination: <span>{[shipment.recipient?.city, shipment.recipient?.country_code].filter(Boolean).join(", ") || "—"}</span>,
@@ -644,8 +639,10 @@ const ShipmentRow = React.memo(function ShipmentRow({
       data-state={selected ? "selected" : undefined}
       className={`cursor-pointer ${selected ? "bg-blue-50 hover:bg-blue-50" : shipment.status === "cancelled" ? "bg-gray-50/70 text-gray-400 hover:bg-gray-100" : "hover:bg-gray-50"}${replaced && !selected ? " opacity-50" : ""}`}
     >
-      <TableCell className="selector sticky-left select-none text-center">
-        <Checkbox aria-label={`Select ${orderRef}`} checked={selected} onCheckedChange={(checked) => onToggle(checked as boolean, shipment.id)} onClick={(event) => onSelectorClick(event, shipment.id)} />
+      <TableCell className="selector sticky-left select-none p-0">
+        <div className="flex items-center justify-center">
+          <Checkbox aria-label={`Select ${orderRef}`} checked={selected} onCheckedChange={(checked) => onToggle(checked as boolean, shipment.id)} onClick={(event) => onSelectorClick(event, shipment.id)} />
+        </div>
       </TableCell>
       {columns.map((column) => <TableCell key={column} className={`column-${column}`} onClick={column === "reference" || column === "address" ? undefined : preview}>{cells[column]}</TableCell>)}
       <TableCell className="action sticky-right">
@@ -2134,10 +2131,12 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
               <TableHeader>
                 <TableRow>
                   <TableHead
-                    className="selector text-center p-0 items-center sticky-left"
+                    className="selector sticky-left p-0"
                     onClick={preventPropagation}
                   >
-                    <div className="py-1">
+                    {/* Same box as the row cells (ShipmentRow), so the
+                        header checkbox sits on the rows' vertical line. */}
+                    <div className="flex items-center justify-center">
                       <Checkbox
                         aria-label="Select all shipments on this page"
                         checked={allChecked}

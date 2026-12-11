@@ -75,12 +75,17 @@ export const StickyTableWrapper: React.FC<StickyTableWrapperProps> = ({
           background: inherit;
         }
         
-        /* Handle hover states */
-        .sticky-table-wrapper :global(tr:hover .sticky-left td),
-        .sticky-table-wrapper :global(tr:hover .sticky-left th),
-        .sticky-table-wrapper :global(tr:hover .sticky-right td),
-        .sticky-table-wrapper :global(tr:hover .sticky-right th) {
-          background: inherit;
+        /* A sticky cell is the td/th itself, so it must follow its row's
+           hover and selection colour; otherwise the highlight stops short
+           of the checkbox and menu columns. White stays the default so
+           scrolled cells never show through. */
+        .sticky-table-wrapper :global(tbody tr:hover > .sticky-left),
+        .sticky-table-wrapper :global(tbody tr:hover > .sticky-right),
+        .sticky-table-wrapper
+          :global(tbody tr[data-state="selected"] > .sticky-left),
+        .sticky-table-wrapper
+          :global(tbody tr[data-state="selected"] > .sticky-right) {
+          background-color: inherit;
         }
       `}</style>
       {children}

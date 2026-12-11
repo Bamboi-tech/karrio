@@ -908,7 +908,19 @@ Karrio custom styling
       white-space: nowrap;
       border-color: #f1f2f3;
     }
-    .selector { width: 36px; min-width: 36px; padding-left: 12px; padding-right: 8px; }
+    // One fixed checkbox column; the cells carry p-0 and centre their
+    // checkbox, so header and rows share one vertical line.
+    .selector { width: 40px; min-width: 40px; max-width: 40px; }
+    // The sticky wrapper paints sticky cells white; the header keeps its grey.
+    th.sticky-left, th.sticky-right { background: #f9fafb; }
+    // Selection reads stronger than hover: the blue tint the row asks for
+    // (the base row's bg-muted would win otherwise) and a 2px edge on the left.
+    tbody tr[data-state="selected"] { background-color: #eff6ff; }
+    tbody tr[data-state="selected"] > td.selector {
+      background-image: linear-gradient(#2563eb, #2563eb);
+      background-size: 2px 100%;
+      background-repeat: no-repeat;
+    }
     .action { width: 40px; min-width: 40px; padding: 0 8px; }
     .column-reference { min-width: 130px; }
     .column-date, .column-updated { min-width: 145px; }
@@ -918,8 +930,13 @@ Karrio custom styling
     .column-address { min-width: 100px; }
     .column-destination { min-width: 120px; }
     .column-ship-date, .column-delivery-date { min-width: 100px; }
+    .column-reference, .column-date, .column-updated, .column-ship-date, .column-delivery-date { font-variant-numeric: tabular-nums; }
     .column-reference button { font-size: 12px; }
     .column-reference button > span { margin: 0; line-height: 15px; }
+    .column-reference button > span + span { line-height: 14px; }
+    // A 28px menu trigger (the icon Button renders at h-9) keeps compact rows
+    // at ~44px; still well above the 24px minimum target.
+    .action button { width: 28px; height: 28px; }
     .column-status > div, .column-address > div { display: inline-flex; }
     [role="checkbox"] { border-color: #c5c8cc; width: 14px; height: 14px; border-radius: 4px; }
     [role="checkbox"][data-state="checked"] { background: #303030; border-color: #303030; }

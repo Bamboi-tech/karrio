@@ -89,6 +89,7 @@ import {
   ShipmentListView,
   isFailedShipmentsView,
   shipmentListDefaults,
+  shipmentOrderReferences,
   writeShipmentListCookie,
 } from "@karrio/lib/shipment-list";
 import { useShipmentListScope } from "@karrio/hooks/shipment-list-preferences";
@@ -591,16 +592,17 @@ const ShipmentRow = React.memo(function ShipmentRow({
   };
   React.useEffect(() => () => clearTimeout(prefetchTimer.current), []);
   const metadata = (shipment.metadata || {}) as Record<string, string>;
-  const salesOrderRef = metadata.sales_order || shipment.reference;
-  const orderRef = metadata.shopify_order_number || salesOrderRef || shipment.id;
+  const orderRefs = shipmentOrderReferences(metadata, shipment.reference, shipment.id);
+  const orderRef = orderRefs[0];
   const review = getAddressReview(shipment.metadata, shipment.meta);
   const cells: Record<ShipmentColumnId, React.ReactNode> = {
-    reference: <div className="flex items-center gap-2"><button type="button" onClick={preview} className="block text-left text-gray-900 hover:underline" style={{ lineHeight: "15px" }}>
-      {metadata.shopify_order_number && <span className="block text-xs font-bold">{metadata.shopify_order_number}</span>}
-      {salesOrderRef && <span className="block text-xs font-normal">{salesOrderRef}</span>}
-      {metadata.karrio_shipment && <span className="block text-xs font-normal text-gray-400">{metadata.karrio_shipment}</span>}
-      {!metadata.shopify_order_number && !salesOrderRef && !metadata.karrio_shipment && shipment.id}
-    </button>{review && <AddressReviewPopover shipment={shipment} onEdit={preview} />}</div>,
+    // Two lines: the order number, then the ERP and Karrio numbers in grey.
+    // The address pin lives in the Address check column; it only shows here
+    // when that column is hidden.
+    reference: <div className="flex items-center gap-2"><button type="button" onClick={preview} title={orderRefs.join(" · ")} className="block min-w-0 max-w-[180px] text-left text-gray-900 hover:underline" style={{ lineHeight: "15px" }}>
+      <span className="block truncate text-xs font-semibold">{orderRefs[0]}</span>
+      {orderRefs.length > 1 && <span className="block truncate text-[11px] font-normal text-gray-500">{orderRefs.slice(1).join(" · ")}</span>}
+    </button>{review && !columns.includes("address") && <AddressReviewPopover shipment={shipment} onEdit={preview} />}</div>,
     date: <span title={formatDateTime(shipment.created_at, timeZone)}>{formatDateTime(shipment.created_at, timeZone)}</span>,
     updated: <span>{formatDateTime(shipment.updated_at, timeZone)}</span>,
     recipient: <span className="block max-w-[220px] truncate" title={formatAddressShort(shipment.recipient as AddressType)}>{shipment.recipient?.person_name || shipment.recipient?.company_name || "—"}</span>,

@@ -235,3 +235,21 @@ export const shipmentListFilter = (
   view: Pick<ShipmentListView, "preferences" | "first">,
 ): ShipmentFilter =>
   initialShipmentFilter(shipmentListDefaults(view), searchParams);
+
+// The Order cell of the list, top to bottom: the shop's order number (what
+// the customer and the warehouse quote), the ERP sales order (or the
+// shipment reference) and the Karrio shipment. A number shows once; the
+// shipment id is the last resort.
+export const shipmentOrderReferences = (
+  metadata: Record<string, unknown> | null | undefined,
+  reference: string | null | undefined,
+  id: string,
+): string[] => {
+  const references = [
+    metadata?.shopify_order_number,
+    metadata?.sales_order || reference,
+    metadata?.karrio_shipment,
+  ].filter((value): value is string => typeof value === "string" && !!value);
+  const unique = Array.from(new Set(references));
+  return unique.length > 0 ? unique : [id];
+};

@@ -930,8 +930,13 @@ Karrio custom styling
     .column-address { min-width: 100px; }
     .column-destination { min-width: 120px; }
     .column-ship-date, .column-delivery-date { min-width: 100px; }
+    .column-reference, .column-date, .column-updated, .column-ship-date, .column-delivery-date { font-variant-numeric: tabular-nums; }
     .column-reference button { font-size: 12px; }
     .column-reference button > span { margin: 0; line-height: 15px; }
+    .column-reference button > span + span { line-height: 14px; }
+    // A 28px menu trigger (the icon Button renders at h-9) keeps compact rows
+    // at ~44px; still well above the 24px minimum target.
+    .action button { width: 28px; height: 28px; }
     .column-status > div, .column-address > div { display: inline-flex; }
     [role="checkbox"] { border-color: #c5c8cc; width: 14px; height: 14px; border-radius: 4px; }
     [role="checkbox"][data-state="checked"] { background: #303030; border-color: #303030; }

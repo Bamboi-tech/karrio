@@ -908,7 +908,9 @@ Karrio custom styling
       white-space: nowrap;
       border-color: #f1f2f3;
     }
-    .selector { width: 36px; min-width: 36px; padding-left: 12px; padding-right: 8px; }
+    // One fixed checkbox column; the cells carry p-0 and centre their
+    // checkbox, so header and rows share one vertical line.
+    .selector { width: 40px; min-width: 40px; max-width: 40px; }
     .action { width: 40px; min-width: 40px; padding: 0 8px; }
     .column-reference { min-width: 130px; }
     .column-date, .column-updated { min-width: 145px; }

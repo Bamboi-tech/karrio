@@ -629,8 +629,10 @@ const ShipmentRow = React.memo(function ShipmentRow({
       data-state={selected ? "selected" : undefined}
       className={`cursor-pointer ${selected ? "bg-blue-50 hover:bg-blue-50" : shipment.status === "cancelled" ? "bg-gray-50/70 text-gray-400 hover:bg-gray-100" : "hover:bg-gray-50"}`}
     >
-      <TableCell className="selector sticky-left select-none text-center">
-        <Checkbox aria-label={`Select ${orderRef}`} checked={selected} onCheckedChange={(checked) => onToggle(checked as boolean, shipment.id)} onClick={(event) => onSelectorClick(event, shipment.id)} />
+      <TableCell className="selector sticky-left select-none p-0">
+        <div className="flex items-center justify-center">
+          <Checkbox aria-label={`Select ${orderRef}`} checked={selected} onCheckedChange={(checked) => onToggle(checked as boolean, shipment.id)} onClick={(event) => onSelectorClick(event, shipment.id)} />
+        </div>
       </TableCell>
       {columns.map((column) => <TableCell key={column} className={`column-${column}`} onClick={column === "reference" || column === "address" ? undefined : preview}>{cells[column]}</TableCell>)}
       <TableCell className="action sticky-right">
@@ -2075,10 +2077,12 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
               <TableHeader>
                 <TableRow>
                   <TableHead
-                    className="selector text-center p-0 items-center sticky-left"
+                    className="selector sticky-left p-0"
                     onClick={preventPropagation}
                   >
-                    <div className="py-1">
+                    {/* Same box as the row cells (ShipmentRow), so the
+                        header checkbox sits on the rows' vertical line. */}
+                    <div className="flex items-center justify-center">
                       <Checkbox
                         aria-label="Select all shipments on this page"
                         checked={allChecked}

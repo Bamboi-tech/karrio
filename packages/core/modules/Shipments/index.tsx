@@ -25,6 +25,7 @@ import { useDocumentTemplates } from "@karrio/hooks/document-template";
 import { useCarrierConnections } from "@karrio/hooks/user-connection";
 import { useDocumentPrinter, FormatType } from "@karrio/hooks/resource-token";
 import { ShipmentsFilter } from "@karrio/ui/components/shipments-filter";
+import { PrestageSuggestion } from "@karrio/ui/components/prestage-suggestion";
 import {
   AddressType,
   ShipmentFilter,
@@ -118,6 +119,7 @@ import type {
 } from "@karrio/ui/components/picklist-dialog";
 import {
   awaitPrintConfirmation,
+  hasErpError,
   prestagedEarlier,
   prestageUnavailable,
   retrying,
@@ -1203,6 +1205,19 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
   // which says so — never "nothing waiting" on a guess.
   const prestageEnabled =
     isEnabled("btn_print_batch") && isEnabled("btn_prestage_labels");
+  // The banner's button (PrestageSuggestion): Pick & Print over today's
+  // orders on the page, with "Pre-stage labels" started by that click.
+  const [autoPrestage, setAutoPrestage] = React.useState(false);
+  const prestageToday = () => {
+    const today = visibleShipments
+      .map(({ node: shipment }) => shipment)
+      .filter((shipment) => !hasErpError(shipment));
+    picklistRowsRef.current = today;
+    setAutoPrestage(true);
+    setRecoveredPreload(null);
+    setPicklistPurchasedIds([]);
+    setPicklistShipments([...today]);
+  };
   const openPickAndPrint = async () => {
     const selected = selectedShipments();
     let preload: RecoveredPreload | null = null;
@@ -1223,6 +1238,7 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
       }
     }
     picklistRowsRef.current = selected;
+    setAutoPrestage(false);
     setRecoveredPreload(preload);
     setPicklistPurchasedIds([]);
     setPicklistShipments([...selected]);
@@ -1584,7 +1600,7 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
   // purchase; the own-delivery rows get theirs here, so "alles bevestigd"
   // also means "alles geregistreerd". Best-effort, same as everywhere: a
   // refused pick is reported, never a blocker.
-  const confirmPicklistRun = async (ownIds: string[]) => {
+  const confirmPicklistRun = async (ownIds: string[], summary?: string) => {
     const byId = new Map(picklistRowsRef.current.map((row) => [row.id, row]));
     const targets = ownIds
       .flatMap((id) => byId.get(id) ?? [])
@@ -1612,10 +1628,14 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
 
     toast({
       title: "Pick & Print run confirmed",
-      description:
+      description: [
+        summary,
         recorded > 0
           ? `${recorded} own-delivery pick(s) recorded in the ERP.`
           : "All rows confirmed.",
+      ]
+        .filter(Boolean)
+        .join(" — "),
     });
     reportBulkFailures("Own-delivery picks", failures);
   };
@@ -2035,6 +2055,10 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
           <ShipmentListSettings preferences={listPreferences} onChange={updateListPreferences} sort={filter.order_by || ""} onSort={changeSort} />
         </div>}
 
+      <PrestageSuggestion
+        view={{ prestageEnabled: prestageEnabled && isEnabled("btn_buy_label_dashboard"), isTodayView, erpErrors: visibleShipments.filter(({ node }) => hasErpError(node)).length, needsAttention: reviewCount, today: todayCount, visible: visibleShipments.length, selected: selection.length, busy: bulkAction !== null || picklistShipments !== null }}
+        onStart={prestageToday}
+      />
       {Object.keys(bulkRows).length > 0 && (
         <div role="status" aria-live="polite" className="my-3 rounded-md border bg-blue-50 p-3 text-sm">
           {Object.values(bulkRows).filter((state) => state === "Done" || state === "Failed").length} of {Object.keys(bulkRows).length} processed · {Object.values(bulkRows).filter((state) => state === "Failed").length} failed
@@ -2391,6 +2415,7 @@ function ShipmentsBoard({ seed, view }: ShipmentsPageProps): JSX.Element {
         onRetryPrintBatch={retryPrintBatch}
         onConfirmAll={confirmPicklistRun}
         prestage={prestageEnabled}
+        autoStartPrestage={autoPrestage}
         onReleasePrintBatch={releasePrintBatch}
         onPrintBatchStatus={printBatchStatus}
         recoveredPreload={recoveredPreload}

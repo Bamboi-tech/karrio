@@ -12,8 +12,11 @@ import {
   batchesToPoll,
   BatchSnapshot,
   buildPicklist,
+  beforeCancelCutoff,
   canPrintAgain,
   clockTime,
+  CUSTOMER_CANCEL_CUTOFF,
+  EARLY_PRESTAGE_QUESTION,
   freshSnapshot,
   heldCounts,
   interruptedRow,
@@ -37,6 +40,16 @@ import {
   progressLabels,
   queueRows,
   readyLabels,
+  readyBadge,
+  buyingCount,
+  waitingNote,
+  runSummary,
+  runSummaryText,
+  printerStage,
+  trackWaitStart,
+  shouldSuggestPrestage,
+  hasErpError,
+  reprintSnapshot,
   readyIds,
   readyPrint,
   readyRows,
@@ -57,6 +70,7 @@ import {
   skipWatcher,
   unboughtLabels,
   unqueueRows,
+  warehouseClock,
 } from "../components/picklist";
 
 // The ERP's Monta layout: one parcel per product unit, order lines riding on
@@ -982,7 +996,8 @@ describe("retrying", () => {
 // its batch later. Everything the popup decides about such a run lives in
 // these helpers, so the dialog stays a thin shell around them.
 
-// A shipment the ERP rebuilt after its address review was resolved.
+// A shipment the ERP rebuilt after its address review was resolved. The ERP
+// still stamps address_resolved_at on it; the popup no longer reads it.
 const resolved = <T extends { metadata: Record<string, unknown> }>(
   shipment: T,
 ): T => ({
@@ -998,79 +1013,69 @@ describe("buildPicklist with resolved addresses", () => {
     resolved(montaShipment("shp_4", "BAM-02", 2, { shipping_method: "GLS" })),
   ];
 
-  it("keeps resolved addresses out of the normal stacks, grouped by the same rules", () => {
-    const picklist = buildPicklist(shipments, { separateResolved: true });
-
-    expect(picklist.groups.map((g) => [g.sku, g.shipments.map((s) => s.id)])).toEqual([
-      ["BAM-01", ["shp_1"]],
-    ]);
-    expect(picklist.mixed).toEqual([]);
-    // The same stacking rule as above: a one-parcel box of two units is
-    // packed alone, never pooled into a stack where any label fits any box.
-    expect(
-      picklist.resolved.groups.map((g) => [g.sku, g.shipments.map((s) => s.id)]),
-    ).toEqual([
-      ["BAM-01", ["shp_2"]],
-      ["BAM-02", ["shp_4"]],
-    ]);
-    expect(picklist.resolved.mixed.map((m) => m.id)).toEqual(["shp_3"]);
-    // One set of carrier columns for both sections.
-    expect(picklist.methods).toEqual(["DHL", "GLS", "PostNL"]);
-  });
-
-  it("never pools a resolved address into a normal stack of the same SKU", () => {
-    const picklist = buildPicklist(shipments, { separateResolved: true });
-    const normalIds = [
-      ...picklist.groups.flatMap((g) => g.shipments),
-      ...picklist.mixed,
-    ].map((s) => s.id);
-
-    expect(normalIds).not.toContain("shp_2");
-    expect(normalIds).not.toContain("shp_3");
-    expect(normalIds).not.toContain("shp_4");
-  });
-
-  it("pools them like before when the section is not asked for (pre-staging off)", () => {
+  it("stacks a resolved address with the other orders of its SKU", () => {
     const picklist = buildPicklist(shipments);
 
     expect(picklist.groups.map((g) => [g.sku, g.shipments.map((s) => s.id)])).toEqual([
       ["BAM-01", ["shp_1", "shp_2"]],
       ["BAM-02", ["shp_4"]],
     ]);
+    // The same stacking rule as any order: a one-parcel box of two units is
+    // packed alone, never pooled into a stack where any label fits any box.
     expect(picklist.mixed.map((m) => m.id)).toEqual(["shp_3"]);
-    expect(picklist.resolved).toEqual({ groups: [], mixed: [] });
+    expect(picklist.methods).toEqual(["DHL", "GLS", "PostNL"]);
+  });
+
+  it("has no section of its own: the list is stacks and mixed orders only", () => {
+    expect(Object.keys(buildPicklist(shipments)).sort()).toEqual([
+      "groups",
+      "methods",
+      "mixed",
+      "shipmentsWithoutItems",
+    ]);
+  });
+
+  it("is bought with its stack: no row of its own in the pre-stage walk", () => {
+    const rows = picklistRows(buildPicklist(shipments));
+
+    expect(rows.map((row) => row.key)).toEqual([
+      "sku:BAM-01",
+      "sku:BAM-02",
+      "order:shp_3",
+    ]);
+    expect(rows[0]).toEqual({
+      key: "sku:BAM-01",
+      label: "BAM-01",
+      targets: [
+        expect.objectContaining({ id: "shp_1" }),
+        expect.objectContaining({ id: "shp_2" }),
+      ],
+      boxes: 2,
+    });
   });
 
   it("still reports resolved shipments without order lines", () => {
-    const picklist = buildPicklist(
-      [resolved({ id: "shp_5", metadata: {}, parcels: [{ items: [] }] })],
-      { separateResolved: true },
-    );
+    const picklist = buildPicklist([
+      resolved({ id: "shp_5", metadata: {}, parcels: [{ items: [] }] }),
+    ]);
 
     expect(picklist.shipmentsWithoutItems).toBe(1);
   });
 });
 
 describe("picklistRows", () => {
-  const picklist = buildPicklist(
-    [
-      montaShipment("shp_1", "BAM-02", 2),
-      montaShipment("shp_2", "BAM-01", 1),
-      montaShipment("shp_3", "BAM-01", 3, { fulfilment_mode: "self_delivery" }),
-      directShipment("shp_4", "BAM-03", 3),
-      resolved(montaShipment("shp_5", "BAM-01", 1)),
-      resolved(directShipment("shp_6", "BAM-04", 2)),
-    ],
-    { separateResolved: true },
-  );
+  const picklist = buildPicklist([
+    montaShipment("shp_1", "BAM-02", 2),
+    montaShipment("shp_2", "BAM-01", 1),
+    montaShipment("shp_3", "BAM-01", 3, { fulfilment_mode: "self_delivery" }),
+    directShipment("shp_4", "BAM-03", 3),
+  ]);
 
-  it("walks the popup top to bottom: stacks, mixed orders, then resolved addresses", () => {
+  it("walks the popup top to bottom: stacks, then mixed orders", () => {
     expect(picklistRows(picklist).map((row) => row.key)).toEqual([
       "sku:BAM-01",
       "sku:BAM-02",
       "order:shp_4",
-      "resolved:sku:BAM-01",
-      "resolved:order:shp_6",
     ]);
   });
 
@@ -1081,8 +1086,6 @@ describe("picklistRows", () => {
       "BAM-01",
       "BAM-02",
       "shp_4",
-      "BAM-01",
-      "shp_6",
     ]);
   });
 
@@ -1114,9 +1117,8 @@ describe("a pre-stage run", () => {
       montaShipment("shp_2", "BAM-02", 1),
       montaShipment("shp_3", "BAM-03", 1, { fulfilment_mode: "self_delivery" }),
       directShipment("shp_4", "BAM-04", 2),
-      resolved(montaShipment("shp_5", "BAM-01", 1)),
+      montaShipment("shp_5", "BAM-05", 1),
     ],
-    { separateResolved: true },
   );
   const rows = picklistRows(picklist);
 
@@ -1127,8 +1129,8 @@ describe("a pre-stage run", () => {
 
     expect(prestageQueue(rows, states).map((row) => row.key)).toEqual([
       "sku:BAM-01",
+      "sku:BAM-05",
       "order:shp_4",
-      "resolved:sku:BAM-01",
     ]);
   });
 
@@ -1136,7 +1138,7 @@ describe("a pre-stage run", () => {
     const states: Record<string, RowState> = {
       "sku:BAM-01": { phase: "printed", labels: 1 },
       "order:shp_4": { phase: "confirming", labels: 1, confirmedLabels: 0 },
-      "resolved:sku:BAM-01": {
+      "sku:BAM-05": {
         phase: "failed",
         reason: "Purchase failed",
         retryIds: ["shp_5"],
@@ -1638,7 +1640,7 @@ describe("readyPrint", () => {
         ["shp_1", true],
         ["shp_2", true],
       ]),
-      stack,
+      stack.slice(0, 2),
     );
 
     expect(decision).toEqual({
@@ -1689,6 +1691,299 @@ describe("readyLabels", () => {
       labels: 2,
       attachedLabels: null,
     });
+  });
+});
+
+describe("readyBadge", () => {
+  it("is Ready only when every bought label is attached", () => {
+    expect(readyBadge({ labels: 26, attachedLabels: 26 })).toEqual({
+      kind: "ready",
+    });
+  });
+
+  it("says Preparing with the count while labels are still arriving", () => {
+    expect(readyBadge({ labels: 26, attachedLabels: 15 })).toEqual({
+      kind: "preparing",
+      attached: 15,
+      labels: 26,
+    });
+  });
+
+  it("says unknown, never Ready, while the ERP's status cannot be read", () => {
+    expect(readyBadge({ labels: 4, attachedLabels: null })).toEqual({
+      kind: "unknown",
+    });
+  });
+});
+
+describe("buyingCount", () => {
+  // 3-12: a 26-box row with one two-box order counted "Buying… x/25".
+  const targets = [
+    summary("shp_1", "DHL", "#1", 2),
+    summary("shp_2", "DHL", "#2", 1),
+    summary("shp_3", "DHL", "#3", 1),
+  ];
+
+  it("counts labels (boxes), like the row's total and its Print", () => {
+    expect(
+      buyingCount(targets, { bought: ["shp_1"], failedIds: ["shp_2"] }),
+    ).toEqual({ done: 3, labels: 4, orders: 3 });
+  });
+
+  it("starts at zero before the first purchase", () => {
+    expect(buyingCount(targets, { bought: [], failedIds: [] })).toEqual({
+      done: 0,
+      labels: 4,
+      orders: 3,
+    });
+  });
+
+  it("counts a shipment off the row as one label", () => {
+    expect(
+      buyingCount(targets.slice(1), { bought: ["shp_9"], failedIds: [] }),
+    ).toEqual({ done: 1, labels: 2, orders: 2 });
+  });
+});
+
+describe("waitingNote", () => {
+  it("says nothing in the first seconds", () => {
+    expect(waitingNote(0, 26, 4_000)).toBeNull();
+  });
+
+  it("explains the wait once nothing has been confirmed for a while", () => {
+    expect(waitingNote(0, 26, 20_000)).toBe(
+      "20 s · the printer confirms the stack at once",
+    );
+  });
+
+  it("only shows the elapsed time once labels come in", () => {
+    expect(waitingNote(12, 26, 61_500)).toBe("61 s");
+  });
+
+  it("says nothing once every label is confirmed", () => {
+    expect(waitingNote(26, 26, 90_000)).toBeNull();
+  });
+});
+
+describe("runSummary", () => {
+  const states: Record<string, RowState> = {
+    a: { phase: "printed", labels: 26 },
+    b: { phase: "printed", labels: 4 },
+    c: {
+      phase: "failed",
+      reason: "PrintNode job 1 failed.",
+      retryIds: [],
+      retryLabels: 0,
+      printBatch: "KPB-1",
+      unconfirmedIds: ["shp_1"],
+    },
+  };
+
+  const rows = ["a", "b", "c", "d"].map((key) => ({
+    key,
+    targets: [summary(`${key}_1`, "DHL", "#1", 1)],
+  }));
+  rows[2] = {
+    key: "c",
+    targets: [summary("shp_1", "DHL", "#1", 1), summary("shp_2", "DHL", "#2", 2)],
+  };
+
+  it("counts what a red row printed before it failed", () => {
+    // Review 9-12: a partly printed red row counted 0 labels printed.
+    expect(
+      runSummary(states, rows, { orders: 33, labels: 35, skippedLabels: 0 }),
+    ).toMatchObject({ printedLabels: 32, failedRows: 1 });
+  });
+
+  it("does not count a red row's labels the ERP skipped", () => {
+    const withSkip = { ...rows[2], skippedIds: ["shp_2"] };
+    expect(
+      runSummary(states, [withSkip], { orders: 2, labels: 3, skippedLabels: 2 }),
+    ).toMatchObject({ printedLabels: 0, failedRows: 1, skippedLabels: 2 });
+  });
+
+  it("counts nothing printed for a red row whose purchases all failed", () => {
+    const failed: Record<string, RowState> = {
+      c: { ...(states.c as Extract<RowState, { phase: "failed" }>), retryIds: ["shp_1", "shp_2"], unconfirmedIds: [] },
+    };
+    expect(
+      runSummary(failed, [rows[2]], { orders: 2, labels: 3, skippedLabels: 0 }),
+    ).toMatchObject({ printedLabels: 0, failedRows: 1 });
+  });
+
+  it("adds up the labels printed, the rows that failed and those never printed", () => {
+    const c = { key: "c", targets: [summary("shp_1", "DHL", "#1", 1)] };
+    expect(
+      runSummary(states, [rows[0], rows[1], c, rows[3]], {
+        orders: 33,
+        labels: 34,
+        skippedLabels: 1,
+      }),
+    ).toEqual({
+      orders: 33,
+      labels: 34,
+      printedLabels: 30,
+      printedRows: 2,
+      failedRows: 1,
+      notPrintedRows: 1,
+      skippedLabels: 1,
+      rows: 4,
+    });
+  });
+
+  it("only counts the rows that have labels", () => {
+    expect(
+      runSummary(states, [rows[0]], { orders: 2, labels: 26, skippedLabels: 0 }),
+    ).toMatchObject({ rows: 1, failedRows: 0, notPrintedRows: 0 });
+  });
+});
+
+// 18:00 in Amsterdam is 17:00Z in winter (CET) and 16:00Z in summer (CEST).
+const WINTER_17_59 = Date.parse("2026-12-10T16:59:00Z");
+const WINTER_18_00 = Date.parse("2026-12-10T17:00:00Z");
+
+describe("the customers' cancel cutoff", () => {
+  it("is 18:00", () => {
+    expect(CUSTOMER_CANCEL_CUTOFF).toBe("18:00");
+  });
+
+  it("reads the Amsterdam wall clock, whatever zone the browser is in", () => {
+    expect(warehouseClock(WINTER_17_59)).toBe("17:59");
+    expect(warehouseClock(WINTER_18_00)).toBe("18:00");
+    expect(warehouseClock(Date.parse("2026-07-01T16:00:00Z"))).toBe("18:00");
+    expect(warehouseClock(Date.parse("2026-12-10T23:30:00Z"))).toBe("00:30");
+  });
+
+  it("holds until 18:00 Amsterdam, in winter and in summer", () => {
+    expect(beforeCancelCutoff(WINTER_17_59)).toBe(true);
+    expect(beforeCancelCutoff(WINTER_18_00)).toBe(false);
+    expect(beforeCancelCutoff(Date.parse("2026-12-10T22:59:00Z"))).toBe(false);
+    expect(beforeCancelCutoff(Date.parse("2026-07-01T15:59:00Z"))).toBe(true);
+    expect(beforeCancelCutoff(Date.parse("2026-07-01T16:00:00Z"))).toBe(false);
+  });
+
+  it("holds again from midnight: a new day's orders can be cancelled", () => {
+    expect(beforeCancelCutoff(Date.parse("2026-12-10T23:30:00Z"))).toBe(true);
+  });
+
+  it("asks before buying early in the operator's language", () => {
+    expect(EARLY_PRESTAGE_QUESTION).toBe(
+      "Customers can still cancel until 18:00. Buy labels now anyway?",
+    );
+  });
+});
+
+describe("shouldSuggestPrestage", () => {
+  const base = {
+    prestageEnabled: true,
+    isTodayView: true,
+    erpErrors: 0,
+    needsAttention: 0,
+    today: 33,
+    visible: 33,
+    selected: 0,
+    busy: false,
+    now: WINTER_18_00,
+  };
+
+  it("suggests pre-staging once no address waits and today's orders are all on the page", () => {
+    expect(shouldSuggestPrestage(base)).toBe(true);
+  });
+
+  it("stays away while an address still needs attention or before the count is known", () => {
+    expect(shouldSuggestPrestage({ ...base, needsAttention: 1 })).toBe(false);
+    expect(shouldSuggestPrestage({ ...base, needsAttention: undefined })).toBe(false);
+    expect(shouldSuggestPrestage({ ...base, today: undefined })).toBe(false);
+  });
+
+  it("stays away with nothing for today, off the Today view, or with pre-staging off", () => {
+    expect(shouldSuggestPrestage({ ...base, today: 0, visible: 0 })).toBe(false);
+    expect(shouldSuggestPrestage({ ...base, isTodayView: false })).toBe(false);
+    expect(shouldSuggestPrestage({ ...base, prestageEnabled: false })).toBe(false);
+  });
+
+  it("stays away when the page does not hold every order of today", () => {
+    // Its button runs Pick & Print over the page: never over part of today.
+    expect(shouldSuggestPrestage({ ...base, visible: 25 })).toBe(false);
+  });
+
+  it("stays away while a row of today has an ERP error", () => {
+    // Review 9-12: an "Address Error" row is not in Needs Attention, and a
+    // run breaks off at it.
+    expect(shouldSuggestPrestage({ ...base, erpErrors: 1 })).toBe(false);
+  });
+
+  it("stays away while rows are selected or a bulk action runs", () => {
+    expect(shouldSuggestPrestage({ ...base, selected: 3 })).toBe(false);
+    expect(shouldSuggestPrestage({ ...base, busy: true })).toBe(false);
+  });
+
+  it("stays away before 18:00 Amsterdam, while customers can still cancel", () => {
+    // Decision 10-12: a label bought before then may pay for a parcel that
+    // never leaves.
+    expect(shouldSuggestPrestage({ ...base, now: WINTER_17_59 })).toBe(false);
+    expect(shouldSuggestPrestage({ ...base, now: WINTER_18_00 })).toBe(true);
+  });
+});
+
+describe("hasErpError", () => {
+  it("is true for the ERP's Error and Address Error, nothing else", () => {
+    expect(hasErpError({ metadata: { erp_status: "Address Error" } })).toBe(true);
+    expect(hasErpError({ metadata: { erp_status: "Error" } })).toBe(true);
+    expect(hasErpError({ metadata: { erp_status: "Synced" } })).toBe(false);
+    expect(hasErpError({ metadata: null })).toBe(false);
+    expect(hasErpError({})).toBe(false);
+  });
+});
+
+describe("reprintSnapshot", () => {
+  it("puts a failed batch back on its way, so Print again is followed", () => {
+    // Review 9-12: a Failed snapshot kept the re-sent batch out of the poll.
+    expect(reprintSnapshot(snapshot("KPB-1", "Failed", [["shp_1", true]]))).toEqual(
+      snapshot("KPB-1", "Queued", [["shp_1", true]]),
+    );
+  });
+
+  it("leaves an unknown batch unknown", () => {
+    expect(reprintSnapshot(undefined)).toBeUndefined();
+  });
+});
+
+describe("runSummaryText", () => {
+  const base = {
+    orders: 33,
+    labels: 34,
+    printedLabels: 34,
+    printedRows: 4,
+    failedRows: 0,
+    notPrintedRows: 0,
+    skippedLabels: 0,
+    rows: 4,
+  };
+
+  it("names orders and labels printed when everything came out", () => {
+    expect(runSummaryText(base)).toBe("33 orders · 34/34 labels printed");
+  });
+
+  it("adds what did not come out", () => {
+    expect(
+      runSummaryText({
+        ...base,
+        printedLabels: 29,
+        printedRows: 2,
+        failedRows: 1,
+        notPrintedRows: 1,
+        skippedLabels: 1,
+      }),
+    ).toBe(
+      "33 orders · 29/34 labels printed · 1 row failed · 1 row not printed · 1 label skipped",
+    );
+  });
+
+  it("says singular for one order and one label", () => {
+    expect(
+      runSummaryText({ ...base, orders: 1, labels: 1, printedLabels: 1 }),
+    ).toBe("1 order · 1/1 label printed");
   });
 });
 
@@ -2082,6 +2377,72 @@ describe("readyIds", () => {
   });
 });
 
+describe("printerStage", () => {
+  const targets = [
+    summary("shp_1", "DHL", "#1", 2),
+    summary("shp_2", "DHL", "#2", 1),
+    summary("shp_3", "DHL", "#3", 1),
+  ];
+  const bought = ["shp_1", "shp_2", "shp_3"];
+  const printing = (sent: string[]): BatchSnapshot => ({
+    ...snapshot("KPB-1", "Printing", [
+      ["shp_1", true],
+      ["shp_2", true],
+      ["shp_3", true],
+    ]),
+    items: bought.map((id) => ({
+      karrio_shipment_id: id,
+      label_attached: true,
+      sent_to_printer: sent.includes(id),
+    })),
+  });
+
+  it("says the ERP is still collecting labels while the batch is queued", () => {
+    expect(
+      printerStage(snapshot("KPB-1", "Queued", [["shp_1", false]]), targets, bought),
+    ).toEqual({ kind: "collecting" });
+  });
+
+  it("counts the labels (boxes) already sent to the printer", () => {
+    expect(printerStage(printing(["shp_1"]), targets, bought)).toEqual({
+      kind: "sent",
+      sentLabels: 2,
+      labels: 4,
+    });
+  });
+
+  it("only counts what the row waits for", () => {
+    expect(printerStage(printing(["shp_1", "shp_3"]), targets, ["shp_3"])).toEqual({
+      kind: "sent",
+      sentLabels: 1,
+      labels: 1,
+    });
+  });
+
+  it("says nothing without a batch status, or from an ERP that does not send it", () => {
+    expect(printerStage(null, targets, bought)).toBeNull();
+    expect(printerStage(undefined, targets, bought)).toBeNull();
+    expect(
+      printerStage(
+        snapshot("KPB-1", "Printing", [["shp_1", true]]),
+        targets,
+        bought,
+      ),
+    ).toBeNull();
+    expect(printerStage(printing(bought), targets, bought)).toEqual({
+      kind: "sent",
+      sentLabels: 4,
+      labels: 4,
+    });
+  });
+
+  it("says nothing once the batch is done", () => {
+    expect(
+      printerStage({ ...printing(bought), status: "Printed" }, targets, bought),
+    ).toBeNull();
+  });
+});
+
 describe("batchesToPoll", () => {
   it("polls rows being bought and ready rows still missing labels — nothing else", () => {
     const states: Record<string, RowState> = {
@@ -2102,6 +2463,18 @@ describe("batchesToPoll", () => {
     };
 
     expect(batchesToPoll(states, snapshots)).toEqual(["KPB-1", "KPB-2", "KPB-4"]);
+  });
+
+  it("polls a row waiting for the printer while its batch is on its way", () => {
+    const states: Record<string, RowState> = {
+      a: { phase: "confirming", labels: 26, confirmedLabels: 0, batch: "KPB-1" },
+      b: { phase: "confirming", labels: 3, confirmedLabels: 0, batch: "KPB-2" },
+      c: { phase: "confirming", labels: 1, confirmedLabels: 0 },
+    };
+    const snapshots = {
+      "KPB-2": snapshot("KPB-2", "Printed", [["shp_1", true]]),
+    };
+    expect(batchesToPoll(states, snapshots)).toEqual(["KPB-1"]);
   });
 
   it("polls a previously pre-staged batch while it is open and incomplete, or on its way to the printer", () => {
@@ -2206,7 +2579,42 @@ describe("batchesToPoll", () => {
   });
 });
 
+describe("trackWaitStart", () => {
+  it("starts the clock when a row starts waiting and keeps it while it waits", () => {
+    const started = trackWaitStart({}, "a", "confirming", 1_000);
+    expect(started).toEqual({ a: 1_000 });
+    expect(trackWaitStart(started, "a", "confirming", 9_000)).toEqual({ a: 1_000 });
+  });
+
+  it("forgets the start when the row stops waiting or is cleared", () => {
+    // Review 9-12: a cleared row kept its old start, so its next Print read
+    // "40 s" right away.
+    expect(trackWaitStart({ a: 1_000, b: 2_000 }, "a", "ready", 5_000)).toEqual({
+      b: 2_000,
+    });
+    expect(trackWaitStart({ a: 1_000 }, "a", undefined, 5_000)).toEqual({});
+  });
+
+  it("never changes the map it was given", () => {
+    const starts = { a: 1_000 };
+    trackWaitStart(starts, "a", undefined, 5_000);
+    trackWaitStart(starts, "b", "confirming", 5_000);
+    expect(starts).toEqual({ a: 1_000 });
+  });
+});
+
 describe("pollStall", () => {
+  it("sees more labels sent to the printer as news", () => {
+    // Review 9-12: otherwise "sent x/N" froze once the batch paused.
+    const printing = (sent: boolean): BatchSnapshot => ({
+      ...snapshot("KPB-1", "Printing", [["shp_1", true]]),
+      items: [{ karrio_shipment_id: "shp_1", label_attached: true, sent_to_printer: sent }],
+    });
+    expect(
+      pollStall({ "KPB-1": 5 }, ["KPB-1"], { "KPB-1": printing(false) }, { "KPB-1": printing(true) }),
+    ).toEqual({ "KPB-1": 0 });
+  });
+
   it("counts the polls in which a batch did not change and starts over when it does", () => {
     const before = {
       "KPB-1": snapshot("KPB-1", "Open", [["shp_1", false]]),
@@ -2303,6 +2711,83 @@ describe("reconcileRow", () => {
     };
 
     expect(reconcileRow(row, skippedBatch)).toEqual(row);
+  });
+});
+
+// An order that joins a row after the row was pre-staged is not in the row's
+// batch. The popup's rows are rebuilt per opening (the selection is frozen),
+// so a ready row never meets an order its run did not see — but if one ever
+// does (the late-resolved address that used to get a section of its own),
+// Print must ask about it like any label that was never bought, and Retry
+// must buy it, instead of the row turning green over a box without a label.
+describe("a ready row with an order its run never saw", () => {
+  const targets = [
+    summary("shp_1", "PostNL", "#1001"),
+    summary("shp_2", "PostNL", "#1002"),
+    summary("shp_3", "PostNL", "#1003"),
+  ];
+  // Pre-staged over shp_1 and shp_2; shp_3 (resolved since) joined the stack.
+  const row: PrestagedRow = {
+    batch: "KPB-1",
+    bought: ["shp_1", "shp_2"],
+    failedIds: [],
+    notAttempted: [],
+  };
+  const latest = (): BatchSnapshot =>
+    snapshot("KPB-1", "Open", [
+      ["shp_1", true],
+      ["shp_2", true],
+    ]);
+
+  it("counts the joined order as never bought", () => {
+    expect(reconcileRow(row, latest(), targets)).toEqual({
+      batch: "KPB-1",
+      bought: ["shp_1", "shp_2"],
+      failedIds: [],
+      notAttempted: ["shp_3"],
+    });
+    // Also while the batch's status is unknown.
+    expect(reconcileRow(row, undefined, targets).notAttempted).toEqual(["shp_3"]);
+    expect(row.notAttempted).toEqual([]);
+  });
+
+  it("asks before Print instead of releasing the stack without it", () => {
+    const decision = readyPrint(row, latest(), targets);
+
+    expect(decision.kind).toBe("confirm");
+    expect(decision.kind === "confirm" && decision.missing).toEqual({
+      failedIds: [],
+      notAttemptedIds: ["shp_3"],
+      orders: ["#1003"],
+      labels: 1,
+    });
+  });
+
+  it("is what Retry buys into the same batch", () => {
+    expect(releaseFailedIds(reconcileRow(row, latest(), targets))).toEqual([
+      "shp_3",
+    ]);
+  });
+
+  it("printed without it on purpose, tells the ERP it was never bought", () => {
+    expect(readyPrint(row, latest(), targets, { leaveOut: true })).toEqual({
+      kind: "release",
+      row: { ...row, notAttempted: ["shp_3"] },
+      failedIds: ["shp_3"],
+      notAttemptedIds: ["shp_3"],
+    });
+  });
+
+  it("changes nothing for a row whose run saw every order", () => {
+    const seen: PrestagedRow = {
+      batch: "KPB-1",
+      bought: ["shp_1"],
+      failedIds: ["shp_2"],
+      notAttempted: ["shp_3"],
+    };
+
+    expect(reconcileRow(seen, undefined, targets)).toEqual(seen);
+    expect(readyPrint(row, latest(), targets.slice(0, 2)).kind).toBe("release");
   });
 });
 

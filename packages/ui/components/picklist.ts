@@ -55,21 +55,14 @@ export interface MixedOrder extends ShipmentSummary {
   lines: Array<{ sku: string; qty: number }>;
 }
 
-export interface PicklistSection {
+export interface Picklist {
   groups: SkuGroup[];
   mixed: MixedOrder[];
-}
-
-export interface Picklist extends PicklistSection {
   methods: string[];
   // Fail-visible: rows without order lines cannot be aggregated, and a pick
   // list that silently omits them would read as "nothing to pick" for
   // exactly the orders that need attention.
   shipmentsWithoutItems: number;
-  // Orders whose address review was resolved (see ADDRESS_RESOLVED_KEY):
-  // their own section, packed last, grouped by the same rules. Empty unless
-  // buildPicklist was asked to separate them.
-  resolved: PicklistSection;
 }
 
 export interface BuyResult {
@@ -186,39 +179,10 @@ export const progressLabels = (
   };
 };
 
-// Stamped by the ERP on the draft that replaced one whose address review was
-// resolved. Those orders turn up after the rest of the day's list was walked,
-// so with pre-staging on the popup packs them in a section of their own, last.
-export const ADDRESS_RESOLVED_KEY = "address_resolved_at";
-
-const isResolvedAddress = (shipment: PicklistShipmentLike): boolean =>
-  Boolean(metadataOf(shipment)[ADDRESS_RESOLVED_KEY]);
-
-export function buildPicklist(
-  shipments: PicklistShipmentLike[],
-  // separateResolved: pre-staging only. Off, every order is grouped together
-  // exactly as before the section existed.
-  { separateResolved = false }: { separateResolved?: boolean } = {},
-): Picklist {
-  const packedLast = (shipment: PicklistShipmentLike) =>
-    separateResolved && isResolvedAddress(shipment);
-  const main = groupSection(shipments.filter((shipment) => !packedLast(shipment)));
-  const late = groupSection(shipments.filter(packedLast));
-
-  return {
-    groups: main.groups,
-    mixed: main.mixed,
-    methods: Array.from(new Set([...main.methods, ...late.methods])).sort(
-      compareMethods,
-    ),
-    shipmentsWithoutItems: main.shipmentsWithoutItems + late.shipmentsWithoutItems,
-    resolved: { groups: late.groups, mixed: late.mixed },
-  };
-}
-
-function groupSection(
-  shipments: PicklistShipmentLike[],
-): PicklistSection & { methods: string[]; shipmentsWithoutItems: number } {
+// An order whose address was resolved late (the ERP stamps
+// address_resolved_at on its new draft) is grouped like any other: it joins
+// the stack of its SKU, or is packed one at a time when it is mixed.
+export function buildPicklist(shipments: PicklistShipmentLike[]): Picklist {
   const groups = new Map<string, SkuGroup>();
   const mixed: MixedOrder[] = [];
   const methods = new Set<string>();
@@ -294,7 +258,7 @@ function groupSection(
       a.sku.localeCompare(b.sku),
     ),
     mixed: mixed.sort((a, b) => a.orderLabel.localeCompare(b.orderLabel)),
-    methods: Array.from(methods),
+    methods: Array.from(methods).sort(compareMethods),
     shipmentsWithoutItems,
   };
 }
@@ -309,41 +273,31 @@ export interface PicklistRow {
   targets: ShipmentSummary[];
   // Boxes to pack for the row: every parcel, own delivery included.
   boxes: number;
-  resolved: boolean;
 }
 
 // Frappe's Data field that keeps the row's name on the ERP batch.
 const ROW_LABEL_MAX_LENGTH = 140;
 
-export const stackKey = (sku: string, resolved = false): string =>
-  `${resolved ? "resolved:" : ""}sku:${sku}`;
-export const orderKey = (id: string, resolved = false): string =>
-  `${resolved ? "resolved:" : ""}order:${id}`;
+export const stackKey = (sku: string): string => `sku:${sku}`;
+export const orderKey = (id: string): string => `order:${id}`;
 
-// The popup's rows in display order: SKU stacks, mixed orders, then the
-// resolved-address section (its stacks, then its orders). A "pre-stage
-// labels" run walks them in exactly this order.
-export function picklistRows(picklist: Picklist): PicklistRow[] {
-  const section = (
-    { groups, mixed }: PicklistSection,
-    resolved: boolean,
-  ): PicklistRow[] => [
+// The popup's rows in display order: SKU stacks, then mixed orders. A
+// "pre-stage labels" run walks them in exactly this order.
+export function picklistRows({ groups, mixed }: Picklist): PicklistRow[] {
+  return [
     ...groups.map((group) => ({
-      key: stackKey(group.sku, resolved),
+      key: stackKey(group.sku),
       label: group.sku.slice(0, ROW_LABEL_MAX_LENGTH),
       targets: group.buyable,
       boxes: labelCount(group.shipments),
-      resolved,
     })),
     ...mixed.map((order) => ({
-      key: orderKey(order.id, resolved),
+      key: orderKey(order.id),
       label: order.orderLabel.slice(0, ROW_LABEL_MAX_LENGTH),
       targets: order.own ? [] : [order],
       boxes: order.labels,
-      resolved,
     })),
   ];
-  return [...section(picklist, false), ...section(picklist.resolved, true)];
 }
 
 // The popup's column order, shared with rowPrintOrder so a merged print comes
@@ -635,9 +589,21 @@ export type RowState =
   | { phase: "idle" }
   | { phase: "queued" }
   | { phase: "picking" }
-  | { phase: "buying"; progress?: PurchaseProgress & { total: number } }
+  | {
+      phase: "buying";
+      // ids: the shipments this purchase run buys (a Retry: only the
+      // missing ones of the row).
+      progress?: PurchaseProgress & { total: number; ids?: string[] };
+    }
   | ({ phase: "ready" } & PrestagedRow)
-  | { phase: "confirming"; labels: number; confirmedLabels: number }
+  | {
+      phase: "confirming";
+      labels: number;
+      confirmedLabels: number;
+      // The ERP print batch the row printed as, when it did: polled while
+      // the row waits, for "sent to the printer" (printerStage).
+      batch?: string | null;
+    }
   | { phase: "printed"; labels: number }
   | ({ phase: "failed"; printError?: string } & PrintFailure);
 
@@ -901,6 +867,9 @@ export interface BatchSnapshot {
     // the ERP from the shipment and that batch, not from the note. Absent
     // from an ERP that predates it.
     printed_elsewhere?: boolean;
+    // The batch already sent this item's label to PrintNode; the printer has
+    // not necessarily confirmed it. Absent from an ERP that predates it.
+    sent_to_printer?: boolean;
   }>;
 }
 
@@ -1034,17 +1003,42 @@ export const mergeSkipped = (
   ...next.filter((fresh) => !previous.some((label) => label.id === fresh.id)),
 ];
 
+// The row with every target its run never saw added to notAttempted (see
+// reconcileRow); the row itself when there is none.
+const withUnseenTargets = (
+  row: PrestagedRow,
+  targets: ShipmentSummary[],
+): PrestagedRow => {
+  const seen = new Set([...row.bought, ...row.failedIds, ...row.notAttempted]);
+  const unseen = targets
+    .map((target) => target.id)
+    .filter((id) => !seen.has(id));
+  return unseen.length === 0
+    ? row
+    : { ...row, notAttempted: [...row.notAttempted, ...unseen] };
+};
+
 // A ready row as the ERP's latest snapshot has it. A purchase the popup saw
 // fail — or never saw finish, the run having broken off — can still have
 // gone through at Karrio (a browser timeout, "already purchased"); once the
 // batch holds its label, that shipment is bought. Released as failed it
 // would be skipped and never printed, and a Retry would buy it twice. What
 // Print releases, what Retry buys and what the row counts all read the row
-// through this. Unchanged while the batch's status is unknown.
+// through this. The snapshot changes nothing while the batch's status is
+// unknown.
+//
+// targets: the row's shipments as the popup lists them. One the row's run
+// never saw — neither bought, failed nor left by a Stop — is not in its
+// batch: an order that joined the stack after it was pre-staged (a late
+// resolved address). It counts as never bought, so Print asks first and
+// Retry buys it, instead of the row turning green over a box without a
+// label. The popup rebuilds its rows per opening, so today this adds nothing.
 export function reconcileRow(
-  row: PrestagedRow,
+  state: PrestagedRow,
   snapshot: BatchSnapshot | null | undefined,
+  targets: ShipmentSummary[] = [],
 ): PrestagedRow {
+  const row = withUnseenTargets(state, targets);
   const attached = attachedIds(snapshot);
   if (attached === null) return row;
   const held = (id: string) => attached.includes(id);
@@ -1080,7 +1074,7 @@ export function readyPrint(
   targets: ShipmentSummary[],
   { leaveOut = false }: { leaveOut?: boolean } = {},
 ): ReadyPrint {
-  const row = reconcileRow(state, snapshot);
+  const row = reconcileRow(state, snapshot, targets);
   const missing = unboughtLabels(row, targets);
   if (missing && !leaveOut) return { kind: "confirm", row, missing };
   return {
@@ -1215,6 +1209,275 @@ export const readyLabels = (
   };
 };
 
+// The ready row's badge. "Ready" only once every bought label is attached
+// in the ERP, so Print sends the whole stack; until then "Preparing 15/26"
+// (3-12: rows read Ready while their Print still said 15/26 for ~50 s).
+// Unknown while the ERP's status cannot be read: never claim Ready then.
+export type ReadyBadge =
+  | { kind: "ready" }
+  | { kind: "preparing"; attached: number; labels: number }
+  | { kind: "unknown" };
+
+export const readyBadge = (count: {
+  labels: number;
+  attachedLabels: number | null;
+}): ReadyBadge => {
+  if (count.attachedLabels === null) return { kind: "unknown" };
+  return count.attachedLabels >= count.labels
+    ? { kind: "ready" }
+    : { kind: "preparing", attached: count.attachedLabels, labels: count.labels };
+};
+
+// The buying row's "Buying… 16/26": labels (boxes) tried so far over the
+// row's labels, the same unit as its total and its Print — not shipments
+// (3-12: a 26-box row with a two-box order counted "x/25"). orders is the
+// number of shipments being bought, for the tooltip. A shipment that is not
+// on the row counts as one label.
+export const buyingCount = (
+  targets: ShipmentSummary[],
+  progress: { bought: string[]; failedIds: string[] },
+): { done: number; labels: number; orders: number } => {
+  const tried = new Set([...progress.bought, ...progress.failedIds]);
+  const onRow = targets.filter((target) => tried.has(target.id));
+  const elsewhere = Array.from(tried).filter(
+    (id) => !targets.some((target) => target.id === id),
+  );
+  return {
+    done: labelCount(onRow) + elsewhere.length,
+    labels: labelCount(targets),
+    orders: targets.length,
+  };
+};
+
+// When each waiting row started waiting for the printer (its elapsed
+// seconds). A row that starts waiting gets now, one that keeps waiting keeps
+// its start, and any other phase — or a cleared row (phase undefined) —
+// forgets it, so the next Print starts at zero. Returns a new map.
+export const trackWaitStart = (
+  starts: Record<string, number>,
+  key: string,
+  phase: RowState["phase"] | undefined,
+  now: number,
+): Record<string, number> => {
+  if (phase === "confirming") {
+    return key in starts ? starts : { ...starts, [key]: now };
+  }
+  if (!(key in starts)) return starts;
+  const { [key]: _forgotten, ...rest } = starts;
+  return rest;
+};
+
+// After this long without a confirmed label the waiting row says why.
+export const WAITING_EXPLAIN_AFTER_MS = 15_000;
+const WAITING_ELAPSED_AFTER_MS = 5_000;
+
+// The line under "Waiting for printer… 0/26": the seconds since Print, and —
+// while nothing is confirmed yet — that the ERP confirms a batch's labels
+// together, after PrintNode reported every job done (3-12: 0/26 for 75 s,
+// then 24/26 and 26/26 in one go). Null when there is nothing to add.
+export const waitingNote = (
+  confirmed: number,
+  labels: number,
+  elapsedMs: number,
+): string | null => {
+  if (labels > 0 && confirmed >= labels) return null;
+  if (elapsedMs < WAITING_ELAPSED_AFTER_MS) return null;
+  const seconds = `${Math.floor(elapsedMs / 1000)} s`;
+  return confirmed === 0 && elapsedMs >= WAITING_EXPLAIN_AFTER_MS
+    ? `${seconds} · the printer confirms the stack at once`
+    : seconds;
+};
+
+// What the popup reports once the run is over (before "All picked &
+// labeled"): orders and labels on the list, labels printed, rows printed,
+// rows red, rows never printed and labels the ERP skipped. rowKeys are the
+// rows that have labels to print.
+export interface RunSummary {
+  orders: number;
+  labels: number;
+  printedLabels: number;
+  printedRows: number;
+  failedRows: number;
+  notPrintedRows: number;
+  skippedLabels: number;
+  rows: number;
+}
+
+// A red row counts what it is known to have printed: its labels minus the
+// purchases to retry and the labels the printer never confirmed.
+// Labels the ERP skipped (skippedIds) did not come out either.
+const failedRowPrinted = (
+  state: Extract<RowState, { phase: "failed" }>,
+  targets: ShipmentSummary[],
+  skippedIds: string[] = [],
+): number =>
+  labelCount(
+    targets.filter(
+      (target) =>
+        !state.retryIds.includes(target.id) &&
+        !state.unconfirmedIds.includes(target.id) &&
+        !skippedIds.includes(target.id),
+    ),
+  );
+
+export const runSummary = (
+  states: Record<string, RowState>,
+  rows: Array<{ key: string; targets: ShipmentSummary[]; skippedIds?: string[] }>,
+  totals: { orders: number; labels: number; skippedLabels: number },
+): RunSummary => {
+  let printedLabels = 0;
+  let printedRows = 0;
+  let failedRows = 0;
+  for (const { key, targets, skippedIds } of rows) {
+    const state = states[key];
+    if (state?.phase === "printed") {
+      printedRows += 1;
+      printedLabels += state.labels;
+    } else if (state?.phase === "failed") {
+      failedRows += 1;
+      printedLabels += failedRowPrinted(state, targets, skippedIds);
+    }
+  }
+  return {
+    orders: totals.orders,
+    labels: totals.labels,
+    printedLabels,
+    printedRows,
+    failedRows,
+    notPrintedRows: rows.length - printedRows - failedRows,
+    skippedLabels: totals.skippedLabels,
+    rows: rows.length,
+  };
+};
+
+// Customers can cancel today's orders until 18:00, Amsterdam time (decision
+// 10-12): a label bought before then may pay for a parcel that never leaves.
+// The page's banner waits for it; the popup's own "Pre-stage labels" asks
+// first (EARLY_PRESTAGE_QUESTION). "HH:MM", 24 h.
+export const CUSTOMER_CANCEL_CUTOFF = "18:00";
+const WAREHOUSE_TIME_ZONE = "Europe/Amsterdam";
+
+// The warehouse's wall clock, "HH:MM" (24 h): never the browser's own zone,
+// so a laptop set to another zone does not move the cutoff.
+export const warehouseClock = (now: number): string => {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: WAREHOUSE_TIME_ZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((entry) => entry.type === type)?.value ?? "00";
+  return `${part("hour")}:${part("minute")}`;
+};
+
+// From midnight until the cutoff today's orders can still be cancelled.
+// Zero-padded "HH:MM" strings compare like the times they name.
+export const beforeCancelCutoff = (now: number): boolean =>
+  warehouseClock(now) < CUSTOMER_CANCEL_CUTOFF;
+
+export const EARLY_PRESTAGE_QUESTION = `Customers can still cancel until ${CUSTOMER_CANCEL_CUTOFF}. Buy labels now anyway?`;
+
+// The Shipments page's "Pre-stage today's labels now?" banner: on the Today
+// view, once no address waits for a decision (Needs Attention 0) and today's
+// orders are all on the page — its button runs Pick & Print over the page,
+// never over part of today. Nothing selected, no bulk action running,
+// pre-staging switched on, and not before the customers' cancel cutoff.
+// Unknown counts never suggest anything. It only suggests: the purchase
+// starts with the operator's click.
+export const shouldSuggestPrestage = (view: {
+  prestageEnabled: boolean;
+  isTodayView: boolean;
+  // Rows of today whose mirrored erp_status is an ERP error (hasErpError):
+  // not in Needs Attention, and a run breaks off at them.
+  erpErrors: number;
+  needsAttention: number | null | undefined;
+  today: number | null | undefined;
+  visible: number;
+  selected: number;
+  busy: boolean;
+  // Date.now() of the render asking.
+  now: number;
+}): boolean =>
+  view.prestageEnabled &&
+  !beforeCancelCutoff(view.now) &&
+  view.isTodayView &&
+  view.needsAttention === 0 &&
+  view.erpErrors === 0 &&
+  typeof view.today === "number" &&
+  view.today > 0 &&
+  view.visible === view.today &&
+  view.selected === 0 &&
+  !view.busy;
+
+// The ERP statuses a row cannot be bought in: the address or the sync failed
+// in the ERP. Read from the mirrored erp_status on the shipment's metadata.
+const ERP_ERROR_STATUSES = ["Error", "Address Error"];
+export const hasErpError = (shipment: { metadata?: unknown }): boolean =>
+  ERP_ERROR_STATUSES.includes(
+    String(((shipment.metadata || {}) as Record<string, unknown>)["erp_status"] ?? ""),
+  );
+
+// Print again on a batch the ERP reported Failed: the last snapshot says
+// Failed, which keeps the batch out of the poll (batchesToPoll) — the re-sent
+// batch is on its way again until the ERP says otherwise.
+export const reprintSnapshot = (
+  snapshot: BatchSnapshot | undefined,
+): BatchSnapshot | undefined =>
+  snapshot ? { ...snapshot, status: "Queued" } : snapshot;
+
+const plural = (count: number, noun: string) =>
+  `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+// One line for the run: "33 orders · 34/34 labels printed", then only what
+// did not come out (failed rows, rows never printed, labels the ERP skipped).
+export const runSummaryText = (summary: RunSummary): string =>
+  [
+    plural(summary.orders, "order"),
+    `${summary.printedLabels}/${plural(summary.labels, "label")} printed`,
+    summary.failedRows > 0 && `${plural(summary.failedRows, "row")} failed`,
+    summary.notPrintedRows > 0 &&
+      `${plural(summary.notPrintedRows, "row")} not printed`,
+    summary.skippedLabels > 0 &&
+      `${plural(summary.skippedLabels, "label")} skipped`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+// Where a row's print batch stands while the row waits for the printer —
+// the ERP confirms the whole stack only after PrintNode reported every job
+// done (3-12: "0/26" for 75 s): still collecting labels (Queued), or labels
+// (boxes) of `wanted` already sent to the printer. Null when the batch's
+// status is unknown, done, or from an ERP that does not say what it sent.
+export type PrinterStage =
+  | { kind: "collecting" }
+  | { kind: "sent"; sentLabels: number; labels: number };
+
+export function printerStage(
+  snapshot: BatchSnapshot | null | undefined,
+  targets: ShipmentSummary[],
+  wanted: string[],
+): PrinterStage | null {
+  if (!snapshot) return null;
+  if (snapshot.status === "Queued") return { kind: "collecting" };
+  if (snapshot.status !== "Printing") return null;
+  const items = snapshot.items ?? [];
+  if (!items.some((item) => typeof item.sent_to_printer === "boolean")) {
+    return null;
+  }
+  const sent = new Set(
+    items
+      .filter((item) => item.sent_to_printer)
+      .map((item) => item.karrio_shipment_id),
+  );
+  const rowTargets = targets.filter((target) => wanted.includes(target.id));
+  return {
+    kind: "sent",
+    sentLabels: labelCount(rowTargets.filter((target) => sent.has(target.id))),
+    labels: labelCount(rowTargets),
+  };
+}
+
 // One status call covers every batch the ERP accepts in one request.
 const STATUS_MAX_BATCHES = 50;
 
@@ -1241,6 +1504,9 @@ const snapshotSignature = (snapshot: BatchSnapshot | null | undefined): string =
             item.karrio_shipment_id,
             item.label_attached,
             item.state ?? null,
+            // A label handed to the printer is news too: "sent x/N" must not
+            // freeze while PrintNode works through a big stack.
+            item.sent_to_printer ?? null,
           ]),
         ]
       : null,
@@ -1291,6 +1557,13 @@ export function batchesToPoll(
   const rows = Object.values(states).flatMap((state) => {
     if (state.phase === "buying") {
       return state.progress?.batch ? [state.progress.batch] : [];
+    }
+    if (state.phase === "confirming") {
+      // On its way to the printer: followed until the ERP says it is done.
+      const status = state.batch ? snapshots[state.batch]?.status : undefined;
+      return state.batch && status !== "Printed" && status !== "Failed"
+        ? [state.batch]
+        : [];
     }
     if (state.phase !== "ready") return [];
     return awaitsLabels(state, snapshots[state.batch]) ? [state.batch] : [];

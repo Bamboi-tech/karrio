@@ -88,6 +88,7 @@ import {
   SHIPMENT_PAGE_SIZE_OPTIONS,
   ShipmentListView,
   isFailedShipmentsView,
+  shipmentDeliveryRoute,
   shipmentListDefaults,
   shipmentOrderReferences,
   writeShipmentListCookie,
@@ -255,21 +256,6 @@ const ERP_DRAFT_CARDS: Record<string, string> = {
 };
 const erpDraftCard = (metadata: unknown): string | null =>
   ERP_DRAFT_CARDS[getERPStatus(metadata) || ""] || null;
-
-// The route line: the one fact that decides how a row ships, rendered once in
-// the service column. "Monta → PostNL" is the ERP-mirrored checkout choice
-// (metadata.shipping_method); older drafts miss that key until their next
-// metadata mirror and read plain "Monta". Non-ERP rows return null and keep
-// Karrio's own service rendering.
-const routeLabel = (metadata: unknown): string | null => {
-  const values = (metadata || {}) as Record<string, unknown>;
-  const mode = values[FULFILMENT_MODE_KEY] as string | undefined;
-  if (!mode) return null;
-  if (mode === "self_delivery") return "Eigen bezorging";
-  if (mode === "external") return "External (DHL)";
-  const method = (values["shipping_method"] as string | undefined)?.trim();
-  return method ? `Monta → ${method}` : "Monta";
-};
 
 // The name the warehouse actually works with. Karrio ids mean nothing on the
 // floor, so batch reports quote the Shopify order number and fall back to the
@@ -579,7 +565,6 @@ const ShipmentRow = React.memo(function ShipmentRow({
   onSelectorClick: (event: React.MouseEvent, id: string) => void;
 }) {
   const rate = getRate(shipment);
-  const route = routeLabel(shipment.metadata);
   const carrier =
     shipment.selected_rate_carrier ||
     getCarrier(rate, userConnections, systemConnections);
@@ -592,6 +577,7 @@ const ShipmentRow = React.memo(function ShipmentRow({
   };
   React.useEffect(() => () => clearTimeout(prefetchTimer.current), []);
   const metadata = (shipment.metadata || {}) as Record<string, string>;
+  const route = shipmentDeliveryRoute(metadata);
   const orderRefs = shipmentOrderReferences(metadata, shipment.reference, shipment.id);
   const orderRef = orderRefs[0];
   const review = getAddressReview(shipment.metadata, shipment.meta);
@@ -611,7 +597,13 @@ const ShipmentRow = React.memo(function ShipmentRow({
       {isSelfDelivery(shipment.metadata)
         ? <img src={p`/bamboi_icon.png`} width={20} height={20} alt="Own delivery" className="rounded" />
         : <CarrierImage carrier_name={shipment.meta?.custom_carrier_name || shipment.meta?.carrier || rate.meta?.rate_provider || rate.carrier_name || formatCarrierSlug(appName)} height={20} width={20} containerClassName="shrink-0" text_color={(carrier as ConnectionLike)?.config?.text_color} background={(carrier as ConnectionLike)?.config?.brand_color} />}
-      <span className="max-w-[180px] truncate" title={route || rate.service || ""}>{route || (rate.service ? formatRef(rate.service) : "Not assigned")}</span>
+      {/* Two lines like the Order cell: the checkout choice, then the broker
+          in grey. shrink-0 keeps the table from squeezing the text into an
+          ellipsis; only a name past 180px is cut, the tooltip has it all. */}
+      <div className="shrink-0 max-w-[180px]" title={route?.label || rate.service || ""}>
+        <span className="block truncate leading-[15px]">{route?.method || (rate.service ? formatRef(rate.service) : "Not assigned")}</span>
+        {route?.broker && <span className="block truncate text-[11px] leading-[14px] text-gray-500">via {route.broker}</span>}
+      </div>
     </div>,
     address: review ? <AddressReviewPopover shipment={shipment} onEdit={preview} /> : <span className="text-gray-400">—</span>,
     destination: <span>{[shipment.recipient?.city, shipment.recipient?.country_code].filter(Boolean).join(", ") || "—"}</span>,

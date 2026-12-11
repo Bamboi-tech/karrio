@@ -599,10 +599,11 @@ const ShipmentRow = React.memo(function ShipmentRow({
         : <CarrierImage carrier_name={shipment.meta?.custom_carrier_name || shipment.meta?.carrier || rate.meta?.rate_provider || rate.carrier_name || formatCarrierSlug(appName)} height={20} width={20} containerClassName="shrink-0" text_color={(carrier as ConnectionLike)?.config?.text_color} background={(carrier as ConnectionLike)?.config?.brand_color} />}
       {/* Two lines like the Order cell: the checkout choice, then the broker
           in grey. shrink-0 keeps the table from squeezing the text into an
-          ellipsis; only a name past 180px is cut, the tooltip has it all. */}
+          ellipsis; only a name past 180px is cut, the tooltip has it all.
+          Plain divs, not span.block: Bulma's .block adds a bottom margin. */}
       <div className="shrink-0 max-w-[180px]" title={route?.label || rate.service || ""}>
-        <span className="block truncate leading-[15px]">{route?.method || (rate.service ? formatRef(rate.service) : "Not assigned")}</span>
-        {route?.broker && <span className="block truncate text-[11px] leading-[14px] text-gray-500">via {route.broker}</span>}
+        <div className="truncate leading-[15px]">{route?.method || (rate.service ? formatRef(rate.service) : "Not assigned")}</div>
+        {route?.broker && <div className="truncate text-[11px] leading-[14px] text-gray-500">via {route.broker}</div>}
       </div>
     </div>,
     address: review ? <AddressReviewPopover shipment={shipment} onEdit={preview} /> : <span className="text-gray-400">—</span>,

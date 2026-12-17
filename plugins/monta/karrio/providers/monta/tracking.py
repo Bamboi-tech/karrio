@@ -28,9 +28,11 @@ whose latest feed update is a delivery counts as delivered
 every other feed verdict may already be stale against the collo (GLS's
 Delivered reached the collo 14 hours before the feed on SO-Shopify-06857).
 
-Timestamps: Monta writes wall-clock time in Europe/Amsterdam without an
-offset — ISO-ish on the order/events feed (`2026-09-10T15:41:14.147`) and
-Dutch day-first on the collo summary (`11-9-2026 16:22:39`, no zero padding).
+Timestamps: Monta writes times without an offset — ISO-ish on the order/events
+feed (`2026-09-10T15:41:14.147`) and Dutch day-first on the collo summary
+(`11-9-2026 16:22:39`, no zero padding). The order feed is Europe/Amsterdam
+wall clock; the collo time is too, except for the carriers that report in UTC:
+DHL and GLS, told by the host of the collo's T&T link (UTC_COLLO_DOMAINS).
 Every timestamp is parsed here, localized and emitted as UTC, so a Shipped at
 15:41 Amsterdam lands as 13:41Z instead of 15:41Z (seen live on 2026-09-11: the
 customer page showed every Monta step two hours late). A value that fits no
@@ -47,6 +49,7 @@ import re
 import typing
 import datetime
 import zoneinfo
+import urllib.parse
 import karrio.lib as lib
 import karrio.core.models as models
 import karrio.providers.monta.error as error
@@ -65,8 +68,24 @@ DATETIME_FORMATS = [
     "%d-%m-%Y %H:%M",
 ]
 
-#: Monta's wall clock. A timestamp without an offset is in this zone.
+#: Monta's wall clock. A timestamp without an offset is in this zone, except a
+#: collo time from one of the UTC_COLLO_DOMAINS.
 MONTA_TIMEZONE = zoneinfo.ZoneInfo("Europe/Amsterdam")
+
+#: Carriers whose collo time is UTC, by the domain of the collo's T&T link.
+#: Measured in production (December 2026) against the order event of the same
+#: moment, read as Amsterdam: 1079 DHL eCommerce pre-announcements all exactly
+#: 60 minutes early (2 hours in September, so UTC and no fixed offset), 9 GLS
+#: ones 60 at the median, 7 dhl.de/dhl.com deliveries never less than 74. The
+#: 266 PostNL ones are 0 minutes off and 603 DPD deliveries fit Amsterdam too.
+UTC_COLLO_DOMAINS = (
+    "dhlecommerce.nl",
+    "dhl.com",
+    "dhl.de",
+    "gls-info.nl",
+    "gls-group.eu",
+    "gls-group.com",
+)
 
 #: What a tracking event carries when its source timestamp cannot be read.
 PARSE_ERROR_CODE = "PARSING_ERROR"
@@ -175,7 +194,10 @@ def _extract_details(
         for event in order_events
     ] + [
         models.TrackingEvent(
-            **_moment(item.DeliveryStatusUpdated),
+            **_moment(
+                item.DeliveryStatusUpdated,
+                timezone=_collo_timezone(item.TrackAndTraceLink),
+            ),
             code=item.DeliveryStatusCode,
             description=lib.text(
                 f"Collo {item.Number}",
@@ -221,11 +243,14 @@ def _extract_details(
     )
 
 
-def parse_instant(value: typing.Optional[str]) -> typing.Optional[datetime.datetime]:
+def parse_instant(
+    value: typing.Optional[str],
+    timezone: datetime.tzinfo = MONTA_TIMEZONE,
+) -> typing.Optional[datetime.datetime]:
     """A Monta timestamp as an aware UTC datetime, or None when unreadable.
 
-    An offset in the value wins; without one the value is Monta's Amsterdam
-    wall clock. Both Monta spellings are accepted (see DATETIME_FORMATS).
+    An offset in the value wins; without one the value is in `timezone`. Both
+    Monta spellings are accepted (see DATETIME_FORMATS).
     """
     if not value or not str(value).strip():
         return None
@@ -236,15 +261,34 @@ def parse_instant(value: typing.Optional[str]) -> typing.Optional[datetime.datet
         except ValueError:
             continue
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=MONTA_TIMEZONE)
+            parsed = parsed.replace(tzinfo=timezone)
         return parsed.astimezone(datetime.timezone.utc)
     return None
 
 
-def _moment(value: typing.Optional[str]) -> dict:
+def _collo_timezone(link: typing.Optional[str]) -> datetime.tzinfo:
+    """The zone of a collo's carrier time, by the host of its T&T link.
+
+    Amsterdam unless that host is, or is under, one of UTC_COLLO_DOMAINS; also
+    for a link that is missing or cannot be read."""
+    try:
+        host = urllib.parse.urlsplit(str(link or "")).hostname or ""
+    except ValueError:
+        return MONTA_TIMEZONE
+
+    is_utc = any(
+        host == domain or host.endswith(f".{domain}") for domain in UTC_COLLO_DOMAINS
+    )
+    return datetime.timezone.utc if is_utc else MONTA_TIMEZONE
+
+
+def _moment(
+    value: typing.Optional[str],
+    timezone: datetime.tzinfo = MONTA_TIMEZONE,
+) -> dict:
     """The date/time/timestamp trio of a TrackingEvent, in UTC — the same
     shapes lib.fdate / lib.flocaltime / lib.fiso_timestamp produce."""
-    instant = parse_instant(value)
+    instant = parse_instant(value, timezone)
     if instant is None:
         return dict(date=None, time=None, timestamp=None)
     return dict(

@@ -85,6 +85,17 @@
                 state: directory
                 mode: "0700"
 
+            # Raw logs, processes and sockets: kept on the VM, never in this log.
+            - name: Snapshot evidence to the incident directory
+              ansible.builtin.script:
+                cmd: >-
+                  files/karrio_worker.py snapshot {{ worker_container | quote }}
+                  {{ redis_container | quote }} {{ incident_dir | quote }}
+                executable: "{{ ansible_python_interpreter | default('/usr/bin/python3') }}"
+              register: evidence
+              timeout: 300
+              no_log: true
+
             - name: Find incident snapshots older than {{ incident_keep }}
               ansible.builtin.find:
                 paths: "{{ incidents_dir }}"
@@ -99,21 +110,10 @@
               loop: "{{ old_incidents.files }}"
               loop_control:
                 label: "{{ item.path | basename }}"
-
-            # Raw logs, processes and sockets: kept on the VM, never in this log.
-            - name: Snapshot evidence to the incident directory
-              ansible.builtin.script:
-                cmd: >-
-                  files/karrio_worker.py snapshot {{ worker_container | quote }}
-                  {{ redis_container | quote }} {{ incident_dir | quote }}
-                executable: "{{ ansible_python_interpreter | default('/usr/bin/python3') }}"
-              register: evidence
-              timeout: 300
-              no_log: true
           rescue:
             - name: Report an incomplete snapshot without exposing raw evidence
               ansible.builtin.debug:
-                msg: Could not save all incident data. Continuing with the restart.
+                msg: Could not finish incident capture or cleanup. Continuing with the restart.
 
         - name: Restart the worker container
           ansible.builtin.command:

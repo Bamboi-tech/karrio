@@ -32,7 +32,7 @@ jobs:
     # so a worker restart never lands in the middle of a deploy.
     concurrency:
       group: karrio-${{ inputs.env }}
-      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
     defaults:

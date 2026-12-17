@@ -11,7 +11,8 @@ class TestWorkerProbe(unittest.TestCase):
     def probe(self, *, state="running", fraction="950000000", logs_rc=0):
         now = datetime.datetime.now(datetime.timezone.utc)
         second = (now - datetime.timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%S")
-        info = {"state": {"Status": state, "StartedAt": f"{second}.900000000Z"}}
+        # inspect trims trailing zeroes, logs always use nanoseconds.
+        info = {"state": {"Status": state, "StartedAt": f"{second}.9Z"}}
         with (
             mock.patch.object(karrio_worker, "_inspect", return_value=info),
             mock.patch.object(karrio_worker, "_run", return_value=None),
@@ -36,3 +37,8 @@ class TestWorkerProbe(unittest.TestCase):
 
     def test_log_failure_is_not_a_health_signal(self):
         self.assertEqual(self.probe(logs_rc=1)["verdict"], "unknown")
+
+    def test_unavailable_container_state_is_not_a_health_signal(self):
+        with mock.patch.object(karrio_worker, "_run", return_value=None):
+            result = karrio_worker.probe("worker", "redis")
+        self.assertEqual(result["verdict"], "unknown")

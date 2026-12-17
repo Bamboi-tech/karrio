@@ -53,6 +53,9 @@ jobs:
       - name: Setup SDK env
         run: ./bin/setup-sdk-env -v
 
+      - name: Test the worker health probe
+        run: .venv/karrio/bin/python -m unittest discover -v -s ansible/files
+
       - name: Run SDK typechecks
         run: ./bin/run-sdk-typecheck -v
 

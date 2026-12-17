@@ -57,11 +57,10 @@ jobs:
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 20
     environment: ${{ inputs.env }}
-    # Serialize restarts with deploys. A read-only check must never replace
-    # a pending deploy in GitHub's concurrency queue.
+    # Queue restarts behind deploys without replacing pending jobs.
     concurrency:
       group: karrio-${{ inputs.env }}${{ inputs.action == 'status' && '-status' || '' }}
-      cancel-in-progress: false
+      queue: max
     defaults:
       run:
         working-directory: ansible

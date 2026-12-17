@@ -113,7 +113,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .venv
-          key: server-venv-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('requirements.server.dev.txt', 'requirements.sdk.dev.txt', 'modules/**/pyproject.toml', 'apps/**/pyproject.toml') }}
+          key: server-venv-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('requirements.txt', 'requirements.server.dev.txt', 'requirements.sdk.dev.txt', 'modules/**/pyproject.toml', 'apps/**/pyproject.toml') }}
           restore-keys: |
             server-venv-${{ runner.os }}-py${{ matrix.python-version }}-
 
@@ -125,7 +125,13 @@ jobs:
           DATABASE_PORT: "5432"
           DATABASE_USERNAME: postgres
           DATABASE_PASSWORD: postgres
-        run: ./bin/setup-server-env -v
+        run: |
+          # Developers source this script. Later installs must keep their original constraints.
+          before_uv="${UV_CONSTRAINT-}"
+          before_pip="${PIP_CONSTRAINT-}"
+          source ./bin/setup-server-env -v
+          test "${UV_CONSTRAINT-}" = "$before_uv"
+          test "${PIP_CONSTRAINT-}" = "$before_pip"
 
       - name: Run migrations
         env:

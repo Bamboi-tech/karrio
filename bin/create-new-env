@@ -9,7 +9,9 @@ if [[ "$VERBOSE" == "true" ]]; then
 fi
 
 # prepare virtual environment directory
-deactivate >/dev/null 2>&1
+if command -v deactivate >/dev/null 2>&1; then
+    deactivate
+fi
 mkdir -p "${ROOT:?}/$ENV_DIR"
 
 [[ -d "${ROOT:?}/$ENV_DIR/$BASE_DIR" ]] && rm -rf "${ROOT:?}/$ENV_DIR/$BASE_DIR"

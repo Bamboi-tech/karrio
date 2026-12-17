@@ -57,9 +57,10 @@ jobs:
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 20
     environment: ${{ inputs.env }}
-    # Same group as update-karrio.yml: one ansible run per VM at a time.
+    # Serialize restarts with deploys. A read-only check must never replace
+    # a pending deploy in GitHub's concurrency queue.
     concurrency:
-      group: karrio-${{ inputs.env }}
+      group: karrio-${{ inputs.env }}${{ inputs.action == 'status' && '-status' || '' }}
       cancel-in-progress: false
     defaults:
       run:

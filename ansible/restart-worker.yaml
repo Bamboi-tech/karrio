@@ -54,8 +54,15 @@
       timeout: 180
 
     - name: Worker before
-      ansible.builtin.set_fact:
-        before: "{{ probe_before.stdout | default('{}', true) | from_json }}"
+      block:
+        - name: Read the probe result
+          ansible.builtin.set_fact:
+            before: "{{ probe_before.stdout | default('{}', true) | from_json }}"
+          no_log: true
+      rescue:
+        - name: Continue with an unavailable status
+          ansible.builtin.set_fact:
+            before: {}
 
     - name: Report the worker status
       ansible.builtin.debug:
@@ -71,7 +78,6 @@
         # Best effort: a full disk or a failed snapshot must not block the
         # restart itself.
         - name: Save evidence on the VM
-          ignore_errors: true
           block:
             - name: Create the incidents directory (root-only)
               ansible.builtin.file:
@@ -104,6 +110,10 @@
               register: evidence
               timeout: 300
               no_log: true
+          rescue:
+            - name: Report an incomplete snapshot without exposing raw evidence
+              ansible.builtin.debug:
+                msg: Could not save all incident data. Continuing with the restart.
 
         - name: Restart the worker container
           ansible.builtin.command:
@@ -116,7 +126,7 @@
             cmd: "{{ probe_cmd }} 15m"
             executable: "{{ ansible_python_interpreter | default('/usr/bin/python3') }}"
           register: probe_after
-          until: (probe_after.stdout | from_json).done_since_start | default(0) | int > 0
+          until: (probe_after.stdout | default('{}', true) | from_json).verdict | default('') == 'ok'
           retries: "{{ restart_wait_retries }}"
           delay: "{{ restart_wait_delay }}"
           changed_when: false
@@ -141,12 +151,13 @@
           | | verdict | state | uptime (s) | queue | last task done (s ago) | done in 15 min | done since start | public TCP |
           |---|---|---|---|---|---|---|---|---|
           {% for label, p in [('before', before), ('after restart', after | default(none))] if p is not none %}
-          | {{ label }} | **{{ p.verdict | default('?') }}** | {{ p.state | default('?') }} | {{ p.uptime_s | default('?') }} | {{ p.queue_len | default('?') }} | {{ p.last_done_age_s | default('?') }} | {{ p.done_15m | default('?') }} | {{ p.done_since_start | default('?') }} | {{ p.tcp_external | default('?') }} |
+          {% set fields = ['state', 'uptime_s', 'queue_len', 'last_done_age_s', 'done_15m', 'done_since_start', 'tcp_external'] %}
+          | {{ label }} | **{{ p.verdict | default('?') }}** | {{ fields | map('extract', p) | map('default', '?') | join(' | ') }} |
           {% endfor %}
 
           -1 = not available or none found (status looks back 6 h, the check after a restart 15 min).
           {% if incident_dir is defined %}
-          {{ 'Evidence saved' if evidence is succeeded else 'Saving evidence FAILED' }} on the VM in `{{ incident_dir }}`.
+          {{ 'Evidence saved' if evidence is defined and evidence is succeeded else 'Saving evidence FAILED' }} on the VM in `{{ incident_dir }}`.
           {% endif %}
       delegate_to: localhost
       become: false
@@ -155,7 +166,7 @@
     - name: Require a working probe
       ansible.builtin.assert:
         that:
-          - before.verdict is defined
+          - before.verdict | default('unknown') != 'unknown'
         fail_msg: >-
           The probe could not read the worker ({{ before.error | default('no output') }}).
           Send Thomas this run's link.
@@ -165,10 +176,10 @@
     - name: Require a completed task after the restart
       ansible.builtin.assert:
         that:
+          - after.verdict | default('') == 'ok'
           - after.done_since_start | default(0) | int > 0
         fail_msg: >-
-          The worker completed no task within
-          {{ restart_wait_retries | int * restart_wait_delay | int }} s of the
+          Could not confirm a running worker with a completed task after the
           restart. Send Thomas this run's link and the incident directory
           {{ incident_dir }} on the {{ env }} VM.
         success_msg: The worker is completing tasks again.

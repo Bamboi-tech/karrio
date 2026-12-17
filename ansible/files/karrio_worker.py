@@ -47,12 +47,15 @@ def _run(*cmd):
 
 
 def _parse_time(value):
-    """Docker RFC 3339 timestamp (UTC, 'Z') to an aware datetime, to the second."""
+    """Keep subsecond precision when comparing log times to a restart."""
     try:
-        return datetime.datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S").replace(
-            tzinfo=datetime.timezone.utc
+        # Docker emits up to nine fractional digits. Python 3.10 accepts six.
+        stamp = value.split(" ", 1)[0].removesuffix("Z")
+        whole, _, fraction = stamp.partition(".")
+        return datetime.datetime.fromisoformat(
+            f"{whole}.{fraction[:6]:0<6}+00:00"
         )
-    except (TypeError, ValueError):
+    except (AttributeError, ValueError):
         return None
 
 
@@ -136,8 +139,8 @@ def _scan_logs(worker, now, started, lookback):
 def probe(worker, redis, lookback=LOOKBACK):
     now = datetime.datetime.now(datetime.timezone.utc)
     result = {
-        "verdict": "down",
-        "state": "missing",
+        "verdict": "unknown",
+        "state": "unknown",
         "uptime_s": -1,
         "restart_count": -1,
         "queue_len": _queue_len(redis),
@@ -164,7 +167,9 @@ def probe(worker, redis, lookback=LOOKBACK):
 
     if result["state"] != "running":
         result["verdict"] = "down"
-    elif 0 <= last_age <= STUCK_AFTER_S:
+    elif started is None or done_since_start < 0:
+        result["verdict"] = "unknown"
+    elif done_since_start > 0 and 0 <= last_age <= STUCK_AFTER_S:
         result["verdict"] = "ok"
     elif 0 <= result["uptime_s"] < STUCK_AFTER_S:
         result["verdict"] = "starting"

@@ -1,5 +1,7 @@
 """Monta carrier tracking tests."""
 
+import json
+import typing
 import unittest
 from unittest.mock import patch
 from .fixture import gateway
@@ -100,9 +102,9 @@ class TestMontaTracking(unittest.TestCase):
 
     def test_parse_live_get_colli_shape_with_dutch_timestamps(self):
         # Regression (2026-09-10/11): the GET /colli summary dates its carrier
-        # status "11-9-2026 16:22:39" — day-first, unpadded, Amsterdam wall
-        # clock. That raised inside the batch parser and froze every Monta
-        # tracker; and the ISO-ish event times were emitted as if UTC.
+        # status "11-9-2026 16:22:39" — day-first, unpadded, in UTC for DHL.
+        # That raised inside the batch parser and froze every Monta tracker;
+        # and the ISO-ish event times (Amsterdam) were emitted as if UTC.
         with patch("karrio.mappers.monta.proxy.lib.request") as mock:
             mock.side_effect = lambda **kwargs: (
                 LiveEventsResponse
@@ -124,8 +126,8 @@ class TestMontaTracking(unittest.TestCase):
                 ],
                 [
                     ("Delivered", "delivered", "2026-09-11T16:38:22.000Z"),
-                    ("Delivered", "delivered", "2026-09-11T14:22:39.000Z"),
-                    ("Delivered", "delivered", "2026-09-11T14:22:39.000Z"),
+                    ("Delivered", "delivered", "2026-09-11T16:22:39.000Z"),
+                    ("Delivered", "delivered", "2026-09-11T16:22:39.000Z"),
                     ("EnRoute", "in_transit", "2026-09-11T03:37:20.000Z"),
                     ("Shipped", "picked_up", "2026-09-10T13:41:14.000Z"),
                     ("Packing", "picked_up", "2026-09-10T13:41:14.000Z"),
@@ -167,7 +169,8 @@ class TestMontaTracking(unittest.TestCase):
 
 
 class TestMontaTimestamps(unittest.TestCase):
-    """Monta's clock is Europe/Amsterdam without an offset; Karrio speaks UTC."""
+    """Monta's clock is Europe/Amsterdam without an offset, except where the
+    caller knows better (TestMontaColloTimeZone); Karrio speaks UTC."""
 
     def test_offset_in_the_value_wins(self):
         self.assertEqual(
@@ -193,6 +196,150 @@ class TestMontaTimestamps(unittest.TestCase):
         self.assertEqual(
             tracking._moment("yesterday"), dict(date=None, time=None, timestamp=None)
         )
+
+
+class TestMontaColloTimeZone(unittest.TestCase):
+    """The collo time has no offset and its zone depends on the carrier: DHL
+    and GLS report in UTC, the others in Amsterdam wall clock. Read as
+    Amsterdam, DHL's pre-announcement sat exactly one hour (two in summer)
+    before the Shipped event of the same moment."""
+
+    WINTER = "16-12-2026 14:49:07"
+    SUMMER = "11-9-2026 16:22:39"
+
+    def setUp(self):
+        self.maxDiff = None
+        self.TrackingRequest = models.TrackingRequest(**TrackingPayload)
+
+    def _track(self, *colli: dict, events: typing.Sequence[dict] = ()) -> dict:
+        """The tracking details for these collo infos (the GET /colli shape)."""
+        boxes = [
+            dict(ShippedCarrierInfo=dict(TTColloNr=number, **info))
+            for number, info in enumerate(colli, start=1)
+        ]
+        with patch("karrio.mappers.monta.proxy.lib.request") as mock:
+            mock.side_effect = lambda **kwargs: (
+                json.dumps(list(events))
+                if kwargs["url"].endswith("/events")
+                else json.dumps(dict(ShippedBoxesNotOnPallets=boxes))
+            )
+            details, messages = lib.to_dict(
+                karrio.Tracking.fetch(self.TrackingRequest).from_(gateway).parse()
+            )
+
+        self.assertEqual(messages, [])
+        return details[0]
+
+    def _collo(self, link, updated: str, code: str = "EnRoute") -> dict:
+        return dict(
+            TTCode="XX00000001",
+            TTLink=link,
+            DeliveryStatusCode=code,
+            DeliveryStatusUpdatedAt=updated,
+        )
+
+    def _timestamp(self, link, updated: str) -> str:
+        return self._track(self._collo(link, updated))["events"][0]["timestamp"]
+
+    def test_dhl_and_gls_report_in_utc(self):
+        for link in [
+            "https://my.dhlecommerce.nl/home/tracktrace/XX00000001/1234AB?lang=nl_NL",
+            "https://MY.DHLecommerce.NL/home/tracktrace/XX00000001",
+            "https://dhlecommerce.nl/XX00000001",
+            "https://www.dhl.de/de/privatkunden.html?piececode=XX00000001",
+            "https://www.dhl.com/nl-nl/home/tracking.html?tracking-id=XX00000001",
+            "https://www.gls-info.nl/Tracking?parcelNo=XX00000001&zipcode=1234AB",
+            "https://gls-group.eu/NL/nl/volg-je-pakket?match=XX00000001",
+            "https://www.gls-group.com/track/XX00000001",
+        ]:
+            with self.subTest(link=link):
+                self.assertEqual(
+                    self._timestamp(link, self.WINTER), "2026-12-16T14:49:07.000Z"
+                )
+                self.assertEqual(
+                    self._timestamp(link, self.SUMMER), "2026-09-11T16:22:39.000Z"
+                )
+
+    def test_every_other_collo_is_amsterdam_wall_clock(self):
+        for link in [
+            "https://postnl.nl/tracktrace/?L=NL&B=XX00000001&P=1234AB&D=NL&T=C",
+            "https://www.dpdgroup.com/nl/mydpd/my-parcels/search?parcelNumber=XX00000001",
+            "https://tracking.example.com/XX00000001",
+            # no link, or one that names no host
+            None,
+            "",
+            "XX00000001",
+            "my.dhlecommerce.nl/home/tracktrace/XX00000001",
+            # urlsplit raises on these two
+            "https://[my.dhlecommerce.nl/XX00000001",
+            "https://[dhl.com]/XX00000001",
+            # a DHL name that is not the host's own domain
+            "https://notdhl.com/XX00000001",
+            "https://dhl.com.example.org/XX00000001",
+            "https://dhl.com@example.org/XX00000001",
+            "https://example.org/dhl.com?next=https://www.dhl.com/",
+        ]:
+            with self.subTest(link=link):
+                self.assertEqual(
+                    self._timestamp(link, self.WINTER), "2026-12-16T13:49:07.000Z"
+                )
+                self.assertEqual(
+                    self._timestamp(link, self.SUMMER), "2026-09-11T14:22:39.000Z"
+                )
+
+    def test_an_offset_in_the_collo_time_wins(self):
+        for link in [
+            "https://my.dhlecommerce.nl/home/tracktrace/XX00000001",
+            "https://postnl.nl/tracktrace/?B=XX00000001",
+        ]:
+            for updated in ["2026-12-16T15:49:07+01:00", "2026-12-16T14:49:07Z"]:
+                with self.subTest(link=link, updated=updated):
+                    self.assertEqual(
+                        self._timestamp(link, updated), "2026-12-16T14:49:07.000Z"
+                    )
+
+    def test_each_collo_is_read_in_its_own_zone(self):
+        details = self._track(
+            self._collo("https://my.dhlecommerce.nl/XX00000001", self.WINTER),
+            self._collo("https://postnl.nl/XX00000001", self.WINTER),
+        )
+
+        self.assertEqual(
+            [(e["description"], e["timestamp"]) for e in details["events"]],
+            [
+                ("Collo 1: EnRoute", "2026-12-16T14:49:07.000Z"),
+                ("Collo 2: EnRoute", "2026-12-16T13:49:07.000Z"),
+            ],
+        )
+
+    def test_dhl_pre_announcement_lands_at_its_shipped_event(self):
+        # Both are made with the label: 14:49:07Z is 15:49:07 in Amsterdam.
+        # The order feed stays Amsterdam, also for a DHL order, and the
+        # pre-announcement still leaves the shipment where it is.
+        details = self._track(
+            self._collo(
+                "https://my.dhlecommerce.nl/home/tracktrace/XX00000001",
+                self.WINTER,
+                code="NotYetEnRoute",
+            ),
+            events=[
+                dict(Id=3, TypeCode="Shipped", Occured="2026-12-16T15:49:07.31"),
+                dict(Id=2, TypeCode="Packing", Occured="2026-12-16T15:49:07.28"),
+                dict(Id=1, TypeCode="Received", Occured="2026-12-16T15:10:00.0"),
+            ],
+        )
+
+        self.assertEqual(
+            [(e["code"], e["timestamp"]) for e in details["events"]],
+            [
+                ("Shipped", "2026-12-16T14:49:07.000Z"),
+                ("Packing", "2026-12-16T14:49:07.000Z"),
+                ("NotYetEnRoute", "2026-12-16T14:49:07.000Z"),
+                ("Received", "2026-12-16T14:10:00.000Z"),
+            ],
+        )
+        self.assertEqual(details["status"], "pending")
+        self.assertFalse(details["delivered"])
 
 
 class TestMontaStatusMapping(unittest.TestCase):
@@ -372,7 +519,9 @@ class TestMontaWarehouseEventsStayPending(unittest.TestCase):
 
     def test_pre_announced_collo_stays_pending(self):
         # (b) SO-Shopify-06812, 2026-09-22: the collo reads NotYetEnRoute
-        # ("Voorgemeld bij verzender, nog niet in distributie").
+        # ("Voorgemeld bij verzender, nog niet in distributie"). It is made
+        # with the label, so it belongs next to Shipped, after the Blocked and
+        # Unblocked of an hour before.
         details = self._track(PreAnnouncedEventsResponse, PreAnnouncedColliResponse)
 
         self.assertEqual(details["status"], "pending")
@@ -381,9 +530,9 @@ class TestMontaWarehouseEventsStayPending(unittest.TestCase):
             [
                 ("Shipped", "picked_up"),
                 ("Packing", "picked_up"),
+                ("NotYetEnRoute", "pending"),
                 ("Unblocked", "pending"),
                 ("Blocked", "on_hold"),
-                ("NotYetEnRoute", "pending"),
             ],
         )
 
@@ -781,9 +930,9 @@ LiveColliResponse = """{
 # Rebuilt from production trackers (read-only Karrio GraphQL, 2026-09-25):
 # trk_78e76d43b588434c9e9a42314a4ff14a (SO-Shopify-06855, DPD) and
 # trk_2af8b8b468e649a4b4f467cb21311b82 (SO-Shopify-06812, DHL). Codes and
-# texts are verbatim; times match the trackers to the minute (Amsterdam wall
-# clock, as Monta writes them), seconds are ours; T&T codes and postcode are
-# replaced.
+# texts are verbatim; times match the trackers to the minute, as Monta writes
+# them (Amsterdam wall clock, UTC on the DHL collo), seconds are ours; T&T
+# codes and postcode are replaced.
 
 # SO-Shopify-06855 right after Pick & Print (2026-09-23 18:07 Amsterdam).
 LabelOnlyEventsResponse = """[

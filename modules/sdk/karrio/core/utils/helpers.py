@@ -1,4 +1,5 @@
 import io
+import os
 import re
 import ssl
 import uuid
@@ -8,6 +9,7 @@ import json
 import PyPDF2
 import asyncio
 import datetime
+import contextlib
 import urllib.parse
 import PIL.Image
 import PIL.ImageFile
@@ -311,6 +313,30 @@ def error_decoder(error: HTTPError) -> Union[dict, list]:
 RETRYABLE_STATUS_CODES = {500, 502, 503, 504, 522, 524}
 
 
+def _http_timeout_from_env(default: float = 60.0) -> float:
+    """Read KARRIO_HTTP_TIMEOUT (seconds); `default` when unset or invalid."""
+    value = os.environ.get("KARRIO_HTTP_TIMEOUT", "").strip()
+    timeout = failsafe(lambda: float(value)) if value else None
+
+    if timeout is not None and 0 < timeout < float("inf"):
+        return timeout
+
+    if value:
+        logger.warning("Ignoring invalid KARRIO_HTTP_TIMEOUT", value=value)
+
+    return default
+
+
+# Seconds a request may block on one socket operation (connect, TLS handshake,
+# each read) when the caller passes no `timeout`. Without it urllib waits
+# forever on a server that accepts the connection and never answers, and so
+# does the worker thread that sent the request. It bounds silence, not the
+# whole request: a slow response that keeps sending bytes is not cut off.
+# 60 s is far above a normal carrier response and still frees the thread
+# within a minute. Override with KARRIO_HTTP_TIMEOUT or a per-call `timeout`.
+DEFAULT_HTTP_TIMEOUT = _http_timeout_from_env()
+
+
 class _BufferedResponse:
     """Wraps an urllib HTTP response, buffering the body so it can be:
     1. Attached to the Sentry span immediately after the request completes.
@@ -337,80 +363,92 @@ class _BufferedResponse:
 
 
 def _urlopen_with_span(req: Request, timeout=None):
-    """Wrap urllib urlopen with a Sentry performance span.
+    """Send the request exactly once, inside a Sentry performance span when
+    tracing is available.
 
-    Creates a child span under the active Sentry transaction so carrier
-    HTTP calls appear in the trace waterfall, including request body,
-    request headers, response body, and status code.
-    Falls back to plain urlopen when sentry_sdk is not installed or no
-    transaction is active. The outer try/except is deliberately broad —
-    tracing must never break the actual carrier request.
+    The span puts carrier HTTP calls in the trace waterfall with the request
+    body, request headers (sensitive values redacted), response body and
+    status code. Tracing is best effort: when sentry_sdk is not installed, no
+    transaction is active or the span cannot be set up, the request goes out
+    untraced. Whatever `urlopen` raises (HTTPError, timeout, connection error)
+    reaches the caller unchanged and the request is never sent a second time:
+    the carrier may already have acted on it, e.g. bought a label.
     """
-    try:
-        import sentry_sdk  # type: ignore[import-not-found]
-        with sentry_sdk.start_span(
+    with contextlib.ExitStack() as stack:
+        span = failsafe(lambda: _start_http_span(stack, req))
+        response = urlopen(
+            req, timeout=DEFAULT_HTTP_TIMEOUT if timeout is None else timeout
+        )
+
+        if span is None:
+            return response
+
+        buffered = _BufferedResponse(response)
+        failsafe(lambda: _record_http_response(span, buffered))
+
+        return buffered
+
+
+def _start_http_span(stack: contextlib.ExitStack, req: Request):
+    """Enter a Sentry `http.client` span on `stack` and record the request."""
+    import sentry_sdk  # type: ignore[import-not-found]
+
+    span = stack.enter_context(
+        sentry_sdk.start_span(
             op="http.client",
             description=f"{req.get_method()} {req.full_url}",
-        ) as span:
-            span.set_data("http.method", req.get_method())
-            span.set_data("http.url", req.full_url)
+        )
+    )
+    span.set_data("http.method", req.get_method())
+    span.set_data("http.url", req.full_url)
 
-            # Request body (decoded, capped at 4KB)
-            if req.data:
-                try:
-                    body = req.data.decode("utf-8") if isinstance(req.data, bytes) else str(req.data)
-                    span.set_data("http.request.body", body[:4096])
-                    span.set_data("request.body", body[:4096])
-                except Exception:
-                    span.set_data("http.request.body", "<binary>")
+    # Request body (decoded, capped at 4KB)
+    if req.data:
+        try:
+            body = req.data.decode("utf-8") if isinstance(req.data, bytes) else str(req.data)
+            span.set_data("http.request.body", body[:4096])
+            span.set_data("request.body", body[:4096])
+        except Exception:
+            span.set_data("http.request.body", "<binary>")
 
-            # Request headers (sensitive values redacted)
-            try:
-                _redacted = {
-                    "authorization",
-                    "x-api-key",
-                    "x-auth-token",
-                    "x-secret-key",
-                    # carrier-specific API key headers
-                    "access_key",
-                    "access-key",
-                    "api-key",
-                    "apikey",
-                    "x-access-key",
-                    "x-api-secret",
-                    "x-client-secret",
-                    "client-secret",
-                    "client_secret",
-                }
-                headers = {
-                    k: ("***" if k.lower() in _redacted else v)
-                    for k, v in req.headers.items()
-                }
-                span.set_data("http.request.headers", headers)
-                span.set_data("request.headers", headers)
-            except Exception:
-                pass
-
-            # Make the request and buffer the response body
-            raw_resp = urlopen(req, timeout=timeout)
-            buffered = _BufferedResponse(raw_resp)
-
-            span.set_data("http.status_code", buffered.status)
-            span.set_data("http.response.status_code", buffered.status)
-
-            # Response body (decoded, capped at 4KB)
-            try:
-                resp_body = buffered._raw.decode("utf-8", errors="replace")[:4096]
-                span.set_data("http.response.body", resp_body)
-                span.set_data("response.body", resp_body)
-            except Exception:
-                pass
-
-            return buffered
+    # Request headers (sensitive values redacted)
+    try:
+        _redacted = {
+            "authorization",
+            "x-api-key",
+            "x-auth-token",
+            "x-secret-key",
+            # carrier-specific API key headers
+            "access_key",
+            "access-key",
+            "api-key",
+            "apikey",
+            "x-access-key",
+            "x-api-secret",
+            "x-client-secret",
+            "client-secret",
+            "client_secret",
+        }
+        headers = {
+            k: ("***" if k.lower() in _redacted else v)
+            for k, v in req.headers.items()
+        }
+        span.set_data("http.request.headers", headers)
+        span.set_data("request.headers", headers)
     except Exception:
-        # sentry_sdk not available, no active transaction, or span setup error —
-        # always fall back to plain urlopen so the carrier request still goes through
-        return urlopen(req, timeout=timeout)
+        pass
+
+    return span
+
+
+def _record_http_response(span, response: _BufferedResponse) -> None:
+    """Record the status code and the response body (decoded, capped at 4KB)."""
+    span.set_data("http.status_code", response.status)
+    span.set_data("http.response.status_code", response.status)
+
+    resp_body = response._raw.decode("utf-8", errors="replace")[:4096]
+    span.set_data("http.response.body", resp_body)
+    span.set_data("response.body", resp_body)
 
 
 def _resolve_request_id(trace) -> str:
@@ -481,7 +519,8 @@ def request_with_response(
         on_error: Optional callback to process error responses
         trace: Trace function for logging
         proxy: Proxy configuration string (format: 'Username:Password@IP_Address:Port')
-        timeout: Request timeout in seconds
+        timeout: Seconds each socket operation may block (default: DEFAULT_HTTP_TIMEOUT,
+            60 unless KARRIO_HTTP_TIMEOUT is set)
         max_retries: Maximum number of retry attempts for transient failures (default: 0)
         retry_delay: Initial delay between retries in seconds, doubles each attempt (default: 1.0)
         retry_on_status: List of HTTP status codes to retry on (default: 500, 502, 503, 504, 522, 524)
@@ -598,7 +637,8 @@ def request(
         on_error: Optional callback to process error responses
         trace: Trace function for logging
         proxy: Proxy configuration string (format: 'Username:Password@IP_Address:Port')
-        timeout: Request timeout in seconds
+        timeout: Seconds each socket operation may block (default: DEFAULT_HTTP_TIMEOUT,
+            60 unless KARRIO_HTTP_TIMEOUT is set)
         max_retries: Maximum number of retry attempts for transient failures (default: 0)
         retry_delay: Initial delay between retries in seconds, doubles each attempt (default: 1.0)
         retry_on_status: List of HTTP status codes to retry on (default: 500, 502, 503, 504, 522, 524)

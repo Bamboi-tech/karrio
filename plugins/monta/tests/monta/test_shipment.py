@@ -1,6 +1,7 @@
 """Monta carrier shipment (colli + labels) tests."""
 
 import base64
+import http.client
 import unittest
 from unittest.mock import patch
 from .fixture import gateway
@@ -8,6 +9,7 @@ from .fixture import gateway
 import karrio.sdk as karrio
 import karrio.lib as lib
 import karrio.core.models as models
+import karrio.mappers.monta.proxy as proxy
 
 
 class TestMontaShipment(unittest.TestCase):
@@ -346,6 +348,122 @@ class TestMontaShipment(unittest.TestCase):
         self.assertTrue(
             all("monta_purchase_not_attempted" not in msg.details for msg in messages)
         )
+
+    def test_label_creation_without_answer_is_sent_once_and_grants_no_retry(self):
+        # Monta may have created the labels before the answer was lost: the
+        # call is not repeated and the failure carries no retry proof.
+        with patch(
+            "karrio.mappers.monta.proxy.lib.request",
+            side_effect=["[]", ColloResponse, TimeoutError("timed out")],
+        ) as request:
+            shipment, messages = (
+                karrio.Shipment.create(self.ShipmentRequest).from_(gateway).parse()
+            )
+
+        self.assertIsNone(shipment)
+        self.assertEqual(request.call_count, 3)
+        self.assertIn("/shippinglabels?", request.call_args.kwargs["url"])
+        self.assertEqual(request.call_args.kwargs["timeout"], proxy.LABEL_TIMEOUT)
+        self.assertEqual(
+            [(msg.code, msg.message) for msg in messages],
+            [("SHIPPING_SDK_INTERNAL_ERROR", "timed out")],
+        )
+        self.assertTrue(
+            all(
+                "monta_purchase_not_attempted" not in (msg.details or {})
+                for msg in messages
+            )
+        )
+
+    def test_unanswered_label_download_keeps_the_other_labels(self):
+        """Past the paid call, a download Monta does not answer is recorded
+        like a failed one and the remaining labels still come through."""
+        request = models.ShipmentRequest(**{**TwoParcelPayload, "label_type": "ZPL"})
+        chain = iter(
+            [
+                "[]",  # GET colli
+                ColloResponse,  # POST colli (1)
+                SecondColloResponse,  # POST colli (2)
+                TwoLabelObjectsResponse,  # POST shippinglabels
+                ReturnLabelsResponse,  # GET returnlabels
+            ]
+        )
+        downloads = iter([TimeoutError("timed out"), LabelZpl2])
+
+        def answer(**kwargs):
+            if kwargs["method"] == "GET" and "/shippinglabels/" in kwargs["url"]:
+                download = next(downloads)
+                if isinstance(download, Exception):
+                    raise download
+                return download
+            return next(chain)
+
+        with patch("karrio.mappers.monta.proxy.lib.request") as mock:
+            mock.side_effect = answer
+            shipment, messages = karrio.Shipment.create(request).from_(gateway).parse()
+
+        self.assertEqual(shipment.docs.label, LabelZpl2)
+        self.assertEqual(
+            [(msg.code, msg.message.split(" — ")[0]) for msg in messages],
+            [
+                (
+                    "error",
+                    "Label file 'SAL-ORD-2026-00001_DHL_1.zpl' download failed: "
+                    "No answer from Monta: timed out",
+                )
+            ],
+        )
+        self.assertEqual(
+            [
+                call.kwargs["timeout"]
+                for call in mock.call_args_list
+                if "/shippinglabels" in call.kwargs["url"]
+            ],
+            [proxy.LABEL_TIMEOUT] * 3,
+        )
+
+    def test_unanswered_return_labels_keep_the_purchased_label(self):
+        with patch("karrio.mappers.monta.proxy.lib.request") as mock:
+            mock.side_effect = [
+                "[]",
+                ColloResponse,
+                ShippingLabelsResponse,
+                LabelFileContent,
+                TimeoutError("timed out"),  # GET returnlabels
+            ]
+            shipment, messages = (
+                karrio.Shipment.create(self.ShipmentRequest).from_(gateway).parse()
+            )
+
+        self.assertIsNotNone(shipment)
+        self.assertTrue(shipment.docs.label)
+        self.assertEqual(
+            [(msg.code, msg.message.split(" — ")[0]) for msg in messages],
+            [("error", "No answer from Monta: timed out")],
+        )
+
+    def test_truncated_reads_after_purchase_keep_completed_downloads(self):
+        request = models.ShipmentRequest(**{**TwoParcelPayload, "label_type": "ZPL"})
+        with patch("karrio.mappers.monta.proxy.lib.request") as mock:
+            mock.side_effect = [
+                "[]",
+                ColloResponse,
+                SecondColloResponse,
+                TwoLabelObjectsResponse,
+                http.client.IncompleteRead(b"partial", 10),
+                LabelZpl2,
+                http.client.IncompleteRead(b"", 12),
+            ]
+            shipment, messages = karrio.Shipment.create(request).from_(gateway).parse()
+
+        self.assertEqual(shipment.docs.label, LabelZpl2)
+        self.assertEqual(mock.call_count, 7)
+        self.assertEqual(len(messages), 2)
+        self.assertIn("download failed", messages[0].message)
+        for message in messages:
+            self.assertIn("IncompleteRead", message.message)
+            self.assertNotIn("partial", message.message)
+            self.assertNotIn("monta_purchase_not_attempted", message.details)
 
     def test_cancel_shipment(self):
         with patch("karrio.mappers.monta.proxy.lib.request") as mock:

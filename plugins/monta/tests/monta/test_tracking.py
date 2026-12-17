@@ -2,6 +2,7 @@
 
 import json
 import typing
+import http.client
 import unittest
 from unittest.mock import patch
 from .fixture import gateway
@@ -10,6 +11,7 @@ import karrio.sdk as karrio
 import karrio.lib as lib
 import karrio.core.models as models
 import karrio.providers.monta.units as units
+import karrio.mappers.monta.proxy as proxy
 import karrio.providers.monta.tracking as tracking
 
 
@@ -166,6 +168,61 @@ class TestMontaTracking(unittest.TestCase):
             [(m["code"], m["details"]["tracking_number"]) for m in messages],
             [("PARSING_ERROR", "SAL-ORD-2026-00002")],
         )
+
+    def test_an_order_monta_does_not_answer_does_not_abort_the_batch(self):
+        # Regression (2026-11-15, 2026-12-17): Monta accepted the tracking
+        # calls and never answered, and both worker threads hung on them.
+        # Bounded, an unanswered order costs only its own update.
+        request = models.TrackingRequest(
+            tracking_numbers=["SAL-ORD-2026-00001", "SAL-ORD-2026-00002"]
+        )
+
+        def answer(**kwargs):
+            if "SAL-ORD-2026-00002" in kwargs["url"]:
+                raise TimeoutError("timed out")
+            return (
+                EventsResponse if kwargs["url"].endswith("/events") else ColliResponse
+            )
+
+        with patch("karrio.mappers.monta.proxy.lib.request") as mock:
+            mock.side_effect = answer
+            details, messages = lib.to_dict(
+                karrio.Tracking.fetch(request).from_(gateway).parse()
+            )
+
+        self.assertEqual(
+            [d["tracking_number"] for d in details], ["SAL-ORD-2026-00001"]
+        )
+        self.assertEqual(
+            [
+                (
+                    m["code"],
+                    m["message"].split(" — ")[0],
+                    m["details"]["tracking_number"],
+                )
+                for m in messages
+            ],
+            [("error", "No answer from Monta: timed out", "SAL-ORD-2026-00002")],
+        )
+        self.assertEqual(
+            {call.kwargs["timeout"] for call in mock.call_args_list},
+            {proxy.TRACKING_TIMEOUT},
+        )
+
+    def test_truncated_colli_response_skips_only_the_affected_order(self):
+        request = models.TrackingRequest(tracking_numbers=["A", "B"])
+
+        def answer(**kwargs):
+            if kwargs["url"].endswith("/B/colli"):
+                raise http.client.IncompleteRead(b"partial", 10)
+            return EventsResponse if kwargs["url"].endswith("/events") else ColliResponse
+
+        with patch("karrio.mappers.monta.proxy.lib.request", side_effect=answer):
+            details, messages = karrio.Tracking.fetch(request).from_(gateway).parse()
+
+        self.assertEqual([detail.tracking_number for detail in details], ["A"])
+        self.assertEqual([m.details["tracking_number"] for m in messages], ["B"])
+        self.assertIn("IncompleteRead", messages[0].message)
 
 
 class TestMontaTimestamps(unittest.TestCase):

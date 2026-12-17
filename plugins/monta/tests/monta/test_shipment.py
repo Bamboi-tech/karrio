@@ -1,6 +1,7 @@
 """Monta carrier shipment (colli + labels) tests."""
 
 import base64
+import http.client
 import unittest
 from unittest.mock import patch
 from .fixture import gateway
@@ -440,6 +441,29 @@ class TestMontaShipment(unittest.TestCase):
             [(msg.code, msg.message.split(" — ")[0]) for msg in messages],
             [("error", "No answer from Monta: timed out")],
         )
+
+    def test_truncated_reads_after_purchase_keep_completed_downloads(self):
+        request = models.ShipmentRequest(**{**TwoParcelPayload, "label_type": "ZPL"})
+        with patch("karrio.mappers.monta.proxy.lib.request") as mock:
+            mock.side_effect = [
+                "[]",
+                ColloResponse,
+                SecondColloResponse,
+                TwoLabelObjectsResponse,
+                http.client.IncompleteRead(b"partial", 10),
+                LabelZpl2,
+                http.client.IncompleteRead(b"", 12),
+            ]
+            shipment, messages = karrio.Shipment.create(request).from_(gateway).parse()
+
+        self.assertEqual(shipment.docs.label, LabelZpl2)
+        self.assertEqual(mock.call_count, 7)
+        self.assertEqual(len(messages), 2)
+        self.assertIn("download failed", messages[0].message)
+        for message in messages:
+            self.assertIn("IncompleteRead", message.message)
+            self.assertNotIn("partial", message.message)
+            self.assertNotIn("monta_purchase_not_attempted", message.details)
 
     def test_cancel_shipment(self):
         with patch("karrio.mappers.monta.proxy.lib.request") as mock:

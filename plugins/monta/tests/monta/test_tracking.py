@@ -2,6 +2,7 @@
 
 import json
 import typing
+import http.client
 import unittest
 from unittest.mock import patch
 from .fixture import gateway
@@ -207,6 +208,21 @@ class TestMontaTracking(unittest.TestCase):
             {call.kwargs["timeout"] for call in mock.call_args_list},
             {proxy.TRACKING_TIMEOUT},
         )
+
+    def test_truncated_colli_response_skips_only_the_affected_order(self):
+        request = models.TrackingRequest(tracking_numbers=["A", "B"])
+
+        def answer(**kwargs):
+            if kwargs["url"].endswith("/B/colli"):
+                raise http.client.IncompleteRead(b"partial", 10)
+            return EventsResponse if kwargs["url"].endswith("/events") else ColliResponse
+
+        with patch("karrio.mappers.monta.proxy.lib.request", side_effect=answer):
+            details, messages = karrio.Tracking.fetch(request).from_(gateway).parse()
+
+        self.assertEqual([detail.tracking_number for detail in details], ["A"])
+        self.assertEqual([m.details["tracking_number"] for m in messages], ["B"])
+        self.assertIn("IncompleteRead", messages[0].message)
 
 
 class TestMontaTimestamps(unittest.TestCase):

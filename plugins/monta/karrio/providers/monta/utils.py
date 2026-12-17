@@ -1,6 +1,7 @@
 import io
 import re
 import base64
+import http.client
 import typing
 import PyPDF2
 import karrio.lib as lib
@@ -105,10 +106,9 @@ def error_decoder(error) -> str:
     return lib.to_json({"HttpStatus": error.code, **content})
 
 
-def no_answer(error: OSError) -> dict:
-    """Shape a call Monta never answered (timeout, refused or dropped
-    connection) like its error bodies, for the paths that record a failure
-    and carry on. There is no HTTP status to report.
+def no_answer(error: typing.Union[OSError, http.client.IncompleteRead]) -> dict:
+    """Report a missing or truncated response without a status code.
+    The caller can keep other results and record this failure.
     """
     return {"Message": f"No answer from Monta: {error}"}
 

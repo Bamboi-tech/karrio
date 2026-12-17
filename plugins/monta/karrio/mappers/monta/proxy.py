@@ -1,5 +1,6 @@
 """Karrio Monta client proxy."""
 
+import http.client
 import urllib.parse
 import karrio.lib as lib
 import karrio.api.proxy as proxy
@@ -247,7 +248,7 @@ class Proxy(proxy.Proxy):
                     ),
                     timeout=LABEL_TIMEOUT,
                 )
-            except OSError as error:
+            except (OSError, http.client.IncompleteRead) as error:
                 return download_failed(provider_utils.no_answer(error), file_name)
 
         for label in labels:
@@ -261,7 +262,7 @@ class Proxy(proxy.Proxy):
                 if payload.get("include_return_labels") and any(labels)
                 else []
             )
-        except OSError as error:
+        except (OSError, http.client.IncompleteRead) as error:
             errors.append(provider_utils.no_answer(error))
             return_labels = []
 
@@ -333,7 +334,7 @@ class Proxy(proxy.Proxy):
             try:
                 events = request_json(self._order_url(webshop_order_id, "events"))
                 colli = request_json(self._order_url(webshop_order_id, "colli"))
-            except OSError as error:
+            except (OSError, http.client.IncompleteRead) as error:
                 events, colli = [], []
                 errors.append(provider_utils.no_answer(error))
 

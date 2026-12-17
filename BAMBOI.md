@@ -9,7 +9,7 @@ Deze repo is de fork van `karrioapi/karrio` die Bamboi zelf host. `AGENTS.md`, `
 ## Absoluut
 
 1. **Productie is alleen-lezen voor agents.** Lezen mag; elke actie op productie (Karrio, vervoerders, Monta) alleen met expliciete opdracht per actie. Nooit een label kopen of een zending aanmaken bij een vervoerder als test.
-2. **Geen SSH.** Wie hier werkt heeft geen toegang tot de servers. Wat SSH of `docker exec` vraagt, schrijf je uit als exact commando voor de beheerder. Zelf controleren kan via GitHub Actions (runs en logs) en de publieke URL's.
+2. **Geen SSH.** Wie hier werkt heeft geen toegang tot de servers. Wat SSH of `docker exec` vraagt, schrijf je uit als exact commando voor de beheerder. Zelf controleren kan via GitHub Actions (runs en logs) en de publieke URL's. Een hangende Karrio-worker controleert en herstart een mens zonder SSH met `restart-karrio-worker.yml` (eerst `action=status`; zie "Worker status and restart" in `ansible/README.md`).
 3. **Deploys draait een mens** via de workflows hieronder; een agent bereidt het commando voor en dispatcht niet zelf.
 4. **Geen commits of pushes zonder opdracht**, nooit zelf mergen. Commitformaat zoals upstream (`.claude/rules/git-workflow.md`), zonder `Co-Authored-By` of andere tool-attributie.
 5. **Beste oplossing voor de lange termijn.** Weeg op kwaliteit, onderhoudbaarheid en de juiste laag; bouw- of deploytijd is nooit het argument.

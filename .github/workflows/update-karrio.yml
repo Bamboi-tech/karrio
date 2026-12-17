@@ -28,6 +28,11 @@ jobs:
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 60
     environment: ${{ inputs.env }}
+    # Shared with restart-karrio-worker.yml: one ansible run per VM at a time,
+    # so a worker restart never lands in the middle of a deploy.
+    concurrency:
+      group: karrio-${{ inputs.env }}
+      cancel-in-progress: false
     permissions:
       contents: read
     defaults:

@@ -1,0 +1,175 @@
+---
+# Status and restart of the Karrio huey worker, without SSH: the
+# "Karrio worker (status / restart)" workflow runs this playbook.
+#
+#   cd ansible
+#   ansible-playbook restart-worker.yaml -e env=staging                          # status
+#   ansible-playbook restart-worker.yaml -e env=staging -e worker_action=restart
+#   ansible-playbook restart-worker.yaml -e env=production -e worker_action=restart -e production_confirm=CONFIRM
+#
+# The output goes to a PUBLIC Actions log: every task prints only numbers and
+# the verdict (files/karrio_worker.py). A restart first saves the worker's
+# logs, processes, state and sockets to /data/karrio/incidents/<time>-worker
+# on the VM (root-only, kept 30 days) for a later diagnosis.
+- name: Karrio worker status and restart
+  hosts: "{{ env | default('staging') }}"
+  become: true
+  gather_facts: false
+  vars:
+    worker_container: karrio-worker-1
+    redis_container: karrio-redis-1
+    incidents_dir: /data/karrio/incidents
+    incident_keep: 30d
+    # The 5-minute periodic task bounds how long an idle worker takes to
+    # complete its first task after boot; a backlog starts within seconds.
+    restart_wait_retries: 42
+    restart_wait_delay: 10
+    probe_cmd: >-
+      files/karrio_worker.py probe {{ worker_container | quote }} {{ redis_container | quote }}
+  pre_tasks:
+    - name: Validate inputs
+      ansible.builtin.assert:
+        that:
+          - env | default('staging') in ['staging', 'production']
+          - worker_action | default('status') in ['status', 'restart']
+          - >-
+            env | default('staging') != 'production'
+            or worker_action | default('status') != 'restart'
+            or (production_confirm | default('')) == 'CONFIRM'
+        fail_msg: >-
+          env must be staging or production, worker_action status or restart,
+          and a production restart needs -e production_confirm=CONFIRM.
+        quiet: true
+
+  tasks:
+    # Never stops the play: a broken probe must not block a restart. The
+    # status outcome is checked at the end, after the job summary.
+    - name: Probe the worker
+      ansible.builtin.script:
+        cmd: "{{ probe_cmd }}"
+        executable: "{{ ansible_python_interpreter | default('/usr/bin/python3') }}"
+      register: probe_before
+      changed_when: false
+      ignore_errors: true
+      timeout: 180
+
+    - name: Worker before
+      ansible.builtin.set_fact:
+        before: "{{ probe_before.stdout | default('{}', true) | from_json }}"
+
+    - name: Report the worker status
+      ansible.builtin.debug:
+        msg: "{{ before.items() | map('join', '=') | join(' ') }}"
+
+    - name: Restart the worker
+      when: worker_action | default('status') == 'restart'
+      block:
+        - name: Name the incident directory
+          ansible.builtin.set_fact:
+            incident_dir: "{{ incidents_dir }}/{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}-worker"
+
+        # Best effort: a full disk or a failed snapshot must not block the
+        # restart itself.
+        - name: Save evidence on the VM
+          ignore_errors: true
+          block:
+            - name: Create the incidents directory (root-only)
+              ansible.builtin.file:
+                path: "{{ incidents_dir }}"
+                state: directory
+                mode: "0700"
+
+            - name: Find incident snapshots older than {{ incident_keep }}
+              ansible.builtin.find:
+                paths: "{{ incidents_dir }}"
+                file_type: directory
+                age: "{{ incident_keep }}"
+              register: old_incidents
+
+            - name: Remove incident snapshots older than {{ incident_keep }}
+              ansible.builtin.file:
+                path: "{{ item.path }}"
+                state: absent
+              loop: "{{ old_incidents.files }}"
+              loop_control:
+                label: "{{ item.path | basename }}"
+
+            # Raw logs, processes and sockets: kept on the VM, never in this log.
+            - name: Snapshot evidence to the incident directory
+              ansible.builtin.script:
+                cmd: >-
+                  files/karrio_worker.py snapshot {{ worker_container | quote }}
+                  {{ redis_container | quote }} {{ incident_dir | quote }}
+                executable: "{{ ansible_python_interpreter | default('/usr/bin/python3') }}"
+              register: evidence
+              timeout: 300
+              no_log: true
+
+        - name: Restart the worker container
+          ansible.builtin.command:
+            argv: [docker, restart, "{{ worker_container }}"]
+          changed_when: true
+
+        # 15m lookback: only completions since the restart count here.
+        - name: Wait for the restarted worker to complete a task
+          ansible.builtin.script:
+            cmd: "{{ probe_cmd }} 15m"
+            executable: "{{ ansible_python_interpreter | default('/usr/bin/python3') }}"
+          register: probe_after
+          until: (probe_after.stdout | from_json).done_since_start | default(0) | int > 0
+          retries: "{{ restart_wait_retries }}"
+          delay: "{{ restart_wait_delay }}"
+          changed_when: false
+          ignore_errors: true
+          timeout: 180
+
+        - name: Worker after
+          ansible.builtin.set_fact:
+            after: "{{ probe_after.stdout | default('{}', true) | from_json }}"
+
+        - name: Report the worker status after the restart
+          ansible.builtin.debug:
+            msg: "{{ after.items() | map('join', '=') | join(' ') }}"
+
+    - name: Write the GitHub job summary
+      ansible.builtin.copy:
+        dest: "{{ lookup('ansible.builtin.env', 'GITHUB_STEP_SUMMARY') }}"
+        mode: "0644"
+        content: |
+          ### Karrio worker {{ worker_action | default('status') }} on {{ env }}
+
+          | | verdict | state | uptime (s) | queue | last task done (s ago) | done in 15 min | done since start | public TCP |
+          |---|---|---|---|---|---|---|---|---|
+          {% for label, p in [('before', before), ('after restart', after | default(none))] if p is not none %}
+          | {{ label }} | **{{ p.verdict | default('?') }}** | {{ p.state | default('?') }} | {{ p.uptime_s | default('?') }} | {{ p.queue_len | default('?') }} | {{ p.last_done_age_s | default('?') }} | {{ p.done_15m | default('?') }} | {{ p.done_since_start | default('?') }} | {{ p.tcp_external | default('?') }} |
+          {% endfor %}
+
+          -1 = not available or none found (status looks back 6 h, the check after a restart 15 min).
+          {% if incident_dir is defined %}
+          {{ 'Evidence saved' if evidence is succeeded else 'Saving evidence FAILED' }} on the VM in `{{ incident_dir }}`.
+          {% endif %}
+      delegate_to: localhost
+      become: false
+      when: lookup('ansible.builtin.env', 'GITHUB_STEP_SUMMARY') | length > 0
+
+    - name: Require a working probe
+      ansible.builtin.assert:
+        that:
+          - before.verdict is defined
+        fail_msg: >-
+          The probe could not read the worker ({{ before.error | default('no output') }}).
+          Send Thomas this run's link.
+        quiet: true
+      when: worker_action | default('status') == 'status'
+
+    - name: Require a completed task after the restart
+      ansible.builtin.assert:
+        that:
+          - after.done_since_start | default(0) | int > 0
+        fail_msg: >-
+          The worker completed no task within
+          {{ restart_wait_retries | int * restart_wait_delay | int }} s of the
+          restart. Send Thomas this run's link and the incident directory
+          {{ incident_dir }} on the {{ env }} VM.
+        success_msg: The worker is completing tasks again.
+      when: worker_action | default('status') == 'restart'

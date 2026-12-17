@@ -23,8 +23,10 @@ install_server_requirements() {
     minimal_log "Constraining $(wc -l <"${IMAGE_CONSTRAINTS}" | tr -d ' ') packages to requirements.txt"
 
     log_section "Creating Python Virtual Environment"
-    # Create new python virtual environment
-    source "bin/create-new-env" "$@"
+    # The bootstrap script exits on error. Run it separately so failures
+    # return to the developer's shell instead of closing it.
+    bash bin/create-new-env "$@" || return $?
+    source "bin/activate-env" "$@" || return $?
 
     log_section "Installing Requirements"
     # Install requirements

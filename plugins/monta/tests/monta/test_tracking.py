@@ -10,6 +10,7 @@ import karrio.sdk as karrio
 import karrio.lib as lib
 import karrio.core.models as models
 import karrio.providers.monta.units as units
+import karrio.mappers.monta.proxy as proxy
 import karrio.providers.monta.tracking as tracking
 
 
@@ -165,6 +166,46 @@ class TestMontaTracking(unittest.TestCase):
         self.assertEqual(
             [(m["code"], m["details"]["tracking_number"]) for m in messages],
             [("PARSING_ERROR", "SAL-ORD-2026-00002")],
+        )
+
+    def test_an_order_monta_does_not_answer_does_not_abort_the_batch(self):
+        # Regression (2026-11-15, 2026-12-17): Monta accepted the tracking
+        # calls and never answered, and both worker threads hung on them.
+        # Bounded, an unanswered order costs only its own update.
+        request = models.TrackingRequest(
+            tracking_numbers=["SAL-ORD-2026-00001", "SAL-ORD-2026-00002"]
+        )
+
+        def answer(**kwargs):
+            if "SAL-ORD-2026-00002" in kwargs["url"]:
+                raise TimeoutError("timed out")
+            return (
+                EventsResponse if kwargs["url"].endswith("/events") else ColliResponse
+            )
+
+        with patch("karrio.mappers.monta.proxy.lib.request") as mock:
+            mock.side_effect = answer
+            details, messages = lib.to_dict(
+                karrio.Tracking.fetch(request).from_(gateway).parse()
+            )
+
+        self.assertEqual(
+            [d["tracking_number"] for d in details], ["SAL-ORD-2026-00001"]
+        )
+        self.assertEqual(
+            [
+                (
+                    m["code"],
+                    m["message"].split(" — ")[0],
+                    m["details"]["tracking_number"],
+                )
+                for m in messages
+            ],
+            [("error", "No answer from Monta: timed out", "SAL-ORD-2026-00002")],
+        )
+        self.assertEqual(
+            {call.kwargs["timeout"] for call in mock.call_args_list},
+            {proxy.TRACKING_TIMEOUT},
         )
 
 

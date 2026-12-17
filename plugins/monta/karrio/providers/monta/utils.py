@@ -105,6 +105,14 @@ def error_decoder(error) -> str:
     return lib.to_json({"HttpStatus": error.code, **content})
 
 
+def no_answer(error: OSError) -> dict:
+    """Shape a call Monta never answered (timeout, refused or dropped
+    connection) like its error bodies, for the paths that record a failure
+    and carry on. There is no HTTP status to report.
+    """
+    return {"Message": f"No answer from Monta: {error}"}
+
+
 def request_failed(response: typing.Any) -> bool:
     """True when a decoded Monta body carries an error instead of data."""
     return isinstance(response, dict) and bool(

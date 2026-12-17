@@ -6,6 +6,17 @@ import karrio.api.proxy as proxy
 import karrio.providers.monta.utils as provider_utils
 import karrio.mappers.monta.settings as provider_settings
 
+#: Socket timeouts in seconds. lib.request applies one to every blocking
+#: socket operation, so they bound silence, not the whole call. Calls not
+#: named here use the SDK default (KARRIO_HTTP_TIMEOUT).
+#: Tracking reads run in the background and the next run repeats them: a slow
+#: answer costs one cycle, a hanging one must not hold a worker.
+TRACKING_TIMEOUT = 20
+#: Creating labels books them at the carrier and flips the order to shipped. A
+#: call we cut short may still complete at Monta, out of our sight, and the
+#: label downloads that follow are the paid result: both get time to finish.
+LABEL_TIMEOUT = 120
+
 
 class Proxy(proxy.Proxy):
     settings: provider_settings.Settings
@@ -171,6 +182,8 @@ class Proxy(proxy.Proxy):
         )
 
         # 3. create the shipping labels — this flips the order to shipped!
+        #    No answer raises: whether Monta created the labels is unknown, so
+        #    the call is neither repeated nor reported as not attempted.
         labels = (
             lib.to_dict(
                 lib.request(
@@ -187,6 +200,7 @@ class Proxy(proxy.Proxy):
                     trace=self.trace_as("json"),
                     headers=self._headers,
                     on_error=provider_utils.error_decoder,
+                    timeout=LABEL_TIMEOUT,
                 )
             )
             if not any(errors)
@@ -201,9 +215,9 @@ class Proxy(proxy.Proxy):
         #    swallowed download failure is a box that ships without a label, so
         #    a failure lands in `errors` — but never stops the other downloads:
         #    the order is already flipped to shipped at this point and every
-        #    label that can still be saved should be.
-        def download_failed(error, file_name: str) -> str:
-            failure = lib.to_dict(provider_utils.error_decoder(error)) or {}
+        #    label that can still be saved should be. The same holds for a
+        #    download Monta does not answer.
+        def download_failed(failure: dict, file_name: str) -> str:
             errors.append(
                 {
                     **failure,
@@ -216,12 +230,10 @@ class Proxy(proxy.Proxy):
             )
             return ""
 
-        for label in labels:
-            label["file"] = (
-                lib.request(
-                    url=self._order_url(
-                        webshop_order_id, "shippinglabels", label["FileName"]
-                    ),
+        def download(file_name: str) -> str:
+            try:
+                return lib.request(
+                    url=self._order_url(webshop_order_id, "shippinglabels", file_name),
                     method="GET",
                     trace=self.trace_as("json"),
                     headers={
@@ -229,20 +241,29 @@ class Proxy(proxy.Proxy):
                         "Authorization": f"Basic {self.settings.authorization}",
                     },
                     decoder=lib.encode_base64,
-                    on_error=lambda error, file_name=label["FileName"]: (
-                        download_failed(error, file_name)
+                    on_error=lambda error: download_failed(
+                        lib.to_dict(provider_utils.error_decoder(error)) or {},
+                        file_name,
                     ),
+                    timeout=LABEL_TIMEOUT,
                 )
-                if label.get("FileName")
-                else ""
-            )
+            except OSError as error:
+                return download_failed(provider_utils.no_answer(error), file_name)
 
-        # 4. optional return label references (no file content in Monta v6)
-        return_labels = (
-            request_json(self._order_url(webshop_order_id, "returnlabels"))
-            if payload.get("include_return_labels") and any(labels)
-            else []
-        )
+        for label in labels:
+            label["file"] = download(label["FileName"]) if label.get("FileName") else ""
+
+        # 4. optional return label references (no file content in Monta v6).
+        #    Past the paid call, so no answer is a failure, not an abort.
+        try:
+            return_labels = (
+                request_json(self._order_url(webshop_order_id, "returnlabels"))
+                if payload.get("include_return_labels") and any(labels)
+                else []
+            )
+        except OSError as error:
+            errors.append(provider_utils.no_answer(error))
+            return_labels = []
 
         if provider_utils.request_failed(return_labels):
             errors.append(return_labels)
@@ -303,11 +324,18 @@ class Proxy(proxy.Proxy):
                         trace=self.trace_as("json"),
                         headers=self._headers,
                         on_error=provider_utils.error_decoder,
+                        timeout=TRACKING_TIMEOUT,
                     )
                 )
 
-            events = request_json(self._order_url(webshop_order_id, "events"))
-            colli = request_json(self._order_url(webshop_order_id, "colli"))
+            # An order Monta does not answer for gets an error and no data, so
+            # its tracker stays as it was; the rest of the batch goes on.
+            try:
+                events = request_json(self._order_url(webshop_order_id, "events"))
+                colli = request_json(self._order_url(webshop_order_id, "colli"))
+            except OSError as error:
+                events, colli = [], []
+                errors.append(provider_utils.no_answer(error))
 
             if provider_utils.request_failed(events):
                 errors.append(events)

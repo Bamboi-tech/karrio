@@ -30,17 +30,17 @@ install_server_requirements() {
     # Install requirements
     cd "${ROOT}"
     minimal_log "Installing server development requirements"
-    run_pip_install "${ROOT:?}/requirements.server.dev.txt" "Failed to install server development requirements" || exit $?
+    run_pip_install "${ROOT:?}/requirements.server.dev.txt" "Failed to install server development requirements" || return $?
     cd -
 
     if [[ "${HAS_INSIDERS}" == "true" && ! "$*" == *--oss* ]]; then
         minimal_log "Installing insiders development requirements"
-        run_pip_install "${ROOT:?}/requirements.insiders.dev.txt" "Failed to install insiders development requirements" || exit $?
+        run_pip_install "${ROOT:?}/requirements.insiders.dev.txt" "Failed to install insiders development requirements" || return $?
     fi
 
     if [[ "${HAS_PLATFORM}" == "true" && ! "$*" == *--oss* ]]; then
         minimal_log "Installing platform development requirements"
-        run_pip_install "${ROOT:?}/requirements.platform.dev.txt" "Failed to install platform development requirements" || exit $?
+        run_pip_install "${ROOT:?}/requirements.platform.dev.txt" "Failed to install platform development requirements" || return $?
     fi
 }
 

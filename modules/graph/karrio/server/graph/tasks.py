@@ -17,10 +17,13 @@ from karrio.server.core.logging import logger
 from karrio.server.core.telemetry import with_task_telemetry
 
 LOCK = "warm_shipments_lists"
+# Created at import, so `run_huey --flush-locks` (docker/api/worker) clears it
+# when a killed worker left it behind.
+WARM_LOCK = huey_instance.lock_task(LOCK)
 
 
 def _warm() -> int:
-    with huey_instance.lock_task(LOCK):
+    with WARM_LOCK:
         # Changes from here on schedule a new run; this one reads the version
         # when it starts, so a later change is never folded into it.
         cache.delete(warm_cache.PENDING_KEY)

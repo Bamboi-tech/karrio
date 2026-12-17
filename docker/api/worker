@@ -4,4 +4,16 @@ export SECRET_KEY=${SECRET_KEY:="0/zfUEetNIle3iNekk4npo4T1pLFAWOyBFgbAu0afB4="}
 export ADMIN_EMAIL=${ADMIN_EMAIL:="admin@example.com"}
 export ADMIN_PASSWORD=${ADMIN_PASSWORD:="demo"}
 
-karrio run_huey -w ${BACKGROUND_WORKERS:-2}
+# A worker that was killed mid-task (OOM, docker kill, or the worker watchdog's
+# exit in karrio.server.core.worker_watchdog) leaves its huey task locks in the
+# broker, and a stale lock skips that task forever. Flush them on start. With
+# several worker replicas on one queue set WORKER_FLUSH_LOCKS=false: a starting
+# replica would release a lock another one holds.
+case "${WORKER_FLUSH_LOCKS:-true}" in
+    [Ff]alse | FALSE | 0 | [Nn]o | NO | [Oo]ff | OFF) FLUSH_LOCKS= ;;
+    *) FLUSH_LOCKS=--flush-locks ;;
+esac
+
+# Keep this the last command: bash exits with the consumer's status, so a
+# watchdog restart (status 1) reaches the container's restart policy.
+karrio run_huey -w ${BACKGROUND_WORKERS:-2} $FLUSH_LOCKS

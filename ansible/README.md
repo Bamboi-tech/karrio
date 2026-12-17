@@ -78,6 +78,7 @@ gh secret set ANSIBLE_VAULT_ENV_FILE --env production --repo Bamboi-tech/karrio 
 
 - **Build Karrio Images** (`workflow_dispatch`): builds `karrio-server` + `karrio-dashboard` from this fork and pushes them to Artifact Registry, tagged `<VERSION>-<short-sha>` (+ `latest` and an optional custom tag).
 - **Update Karrio (Ansible)** (`workflow_dispatch`): choose `staging` or `production` and optionally a `karrio_tag` (empty = the tag pinned in `vars/<env>.yaml`). Runs `google-vm.yaml`.
+- **Karrio worker (status / restart)** (`workflow_dispatch`): checks or restarts the huey worker without SSH. Runs `restart-worker.yaml`; see [Worker status and restart](#worker-status-and-restart).
 - **Backup Karrio** (nightly at 00:30 UTC + `workflow_dispatch`): runs `backup-karrio.yaml` against production. Uses the **`production-backup`** environment (no required reviewers) so the schedule runs unattended — the `production` environment's reviewer gate would otherwise hang the nightly run.
 
 One-time GitHub setup (repo **Settings → Environments**, create `staging`, `production`, and `production-backup`):
@@ -140,3 +141,30 @@ ansible-playbook docker-image-prune.yaml -e env=staging -e prune=false   # repor
 ansible-playbook docker-image-prune.yaml -e env=staging -e prune=true
 ansible-playbook docker-image-prune.yaml -e env=production -e prune=true -e production_confirm=CONFIRM
 ```
+
+## Worker status and restart
+
+The huey worker (`karrio-worker-1`) can hang while its container stays "Up": on 15 November and 17 December 2026 both worker threads waited on a carrier call that never returned, and tracking updates and ERP webhooks stopped for 41 and 16.5 hours. The **Karrio worker (status / restart)** workflow checks and restarts it without SSH. Actions → Karrio worker (status / restart) → Run workflow, or:
+
+```sh
+gh workflow run restart-karrio-worker.yml --repo Bamboi-tech/karrio -f env=production -f action=status
+gh workflow run restart-karrio-worker.yml --repo Bamboi-tech/karrio -f env=production -f action=restart -f confirm=CONFIRM
+```
+
+Run `status` first. The job summary gives a verdict:
+
+| Verdict    | Meaning                                                                | Do                                                                                     |
+| ---------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `ok`       | completed a task in the last 15 minutes                                | nothing, unless `queue` keeps growing over two runs (one thread stuck): then `restart` |
+| `starting` | up for less than 15 minutes, nothing completed yet                     | wait a few minutes, run `status` again                                                 |
+| `stuck`    | up for 15 minutes or more and nothing completed in the last 15 minutes | `restart`                                                                              |
+| `down`     | the container is not running                                           | `restart`; if that fails, Thomas (it needs a deploy)                                   |
+| `unknown`  | cannot inspect the container or read the logs                          | send Thomas the run link before restarting                                             |
+
+A 5-minute periodic task runs even when there is no work, so a healthy worker always completes something within 15 minutes. `queue` is the huey queue length in Redis (it grows while the worker is stuck); `public TCP` counts the worker's open connections to public hosts (a hung carrier call holds one per stuck thread).
+
+`restart` first saves evidence on the VM, then restarts the container and waits up to 7 minutes for a completed task. Green means the worker runs again; the backlog (mostly tracking batches, then the ERP webhooks) drains in about 20 minutes. A production restart needs `confirm=CONFIRM`. Restarts share the `karrio-<env>` concurrency group with **Update Karrio**. A restart waits for pending and running deploys. Read-only status checks run separately. A restart can interrupt tasks in progress. Check their results before retrying any operation.
+
+When the restart fails, or the worker is `stuck` again soon after, send Thomas the run link and the incident directory from the job summary: `/data/karrio/incidents/<UTC time>-worker` on the VM, with the last 500 worker log lines, the process list, the container state and the worker's sockets (root-only, removed after 30 days). This repo is public, so the Actions log shows only the numbers above, never log lines.
+
+Locally: `ansible-playbook restart-worker.yaml -e env=staging` (status) or add `-e worker_action=restart` (production also `-e production_confirm=CONFIRM`).

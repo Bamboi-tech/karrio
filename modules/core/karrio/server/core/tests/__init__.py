@@ -62,6 +62,12 @@ from karrio.server.core.tests.test_shipment_documents import (
 from karrio.server.core.tests.test_tracking_events import (
     TestTrackingEventsMerge,
 )
+from karrio.server.core.tests.test_worker_watchdog import (
+    TestWorkerWatchdogCheck,
+    TestWorkerWatchdogProgress,
+    TestWorkerWatchdogTick,
+    TestWorkerWatchdogRestart,
+)
 
 # Import our custom APITestCase (must be last to avoid being overridden)
 from karrio.server.core.tests.base import APITestCase

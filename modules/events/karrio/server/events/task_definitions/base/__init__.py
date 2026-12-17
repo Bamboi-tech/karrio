@@ -52,6 +52,10 @@ DEFAULT_TRACKERS_UPDATE_INTERVAL = max(
 # Tracking
 # ─────────────────────────────────────────────────────────────────
 
+# Created at import, so `run_huey --flush-locks` (docker/api/worker) clears it
+# when a killed worker left it behind; a stale lock skips every tracker update.
+TRACKERS_UPDATE_LOCK = huey_instance.lock_task("background_trackers_update")
+
 
 @db_periodic_task(crontab(minute=f"*/{DEFAULT_TRACKERS_UPDATE_INTERVAL}"))
 @with_task_telemetry("background_trackers_update")
@@ -59,7 +63,7 @@ def background_trackers_update():
     from karrio.server.events.task_definitions.base import tracking
 
     try:
-        with huey_instance.lock_task("background_trackers_update"):
+        with TRACKERS_UPDATE_LOCK:
             @utils.run_on_all_tenants
             def _run(**kwargs):
                 tracking.update_trackers(schema=kwargs.get("schema"))

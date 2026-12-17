@@ -20,6 +20,18 @@ TRACKER_BATCH_DELAY = decouple.config(
 # The tracking task reads it from constance at runtime, falling back to settings.
 # No need to duplicate here — constance.py is the canonical source.
 
+# Worker watchdog (karrio.server.core.worker_watchdog): restart the consumer
+# when a task runs longer than WORKER_WATCHDOG_TIMEOUT seconds, or when queued
+# tasks see no worker progress for that long. On a restart running tasks get
+# WORKER_WATCHDOG_GRACE seconds to finish before the process exits with 1.
+WORKER_WATCHDOG = decouple.config("WORKER_WATCHDOG", default=True, cast=bool)
+WORKER_WATCHDOG_TIMEOUT = decouple.config(
+    "WORKER_WATCHDOG_TIMEOUT", default=1200, cast=int
+)
+WORKER_WATCHDOG_GRACE = decouple.config(
+    "WORKER_WATCHDOG_GRACE", default=120, cast=int
+)
+
 # Check if worker is running in detached mode (separate from API server)
 DETACHED_WORKER = decouple.config("DETACHED_WORKER", default=False, cast=bool)
 

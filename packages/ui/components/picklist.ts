@@ -265,8 +265,9 @@ export function buildPicklist(shipments: PicklistShipmentLike[]): Picklist {
     // stack". That holds only for a single-SKU order whose every unit is its
     // own parcel (Monta seeds one parcel per unit). A single-SKU order boxed
     // as one parcel for several units (the direct-carrier layout) breaks the
-    // promise — its label states that box's weight and contents — so it is
-    // packed one at a time alongside the genuinely mixed orders.
+    // promise — its label states that box's weight and contents — so, like
+    // the genuinely mixed orders, its units are picked with the SKU rows but
+    // its labels print from its own per-order line.
     if (perSku.size > 1 || summary.labels !== units) {
       perSku.forEach(({ qty, title }, sku) =>
         groups.set(

@@ -107,8 +107,8 @@ describe("buildPicklist", () => {
     expect(picklist.groups).toHaveLength(1);
     expect(picklist.mixed).toHaveLength(0);
     const [group] = picklist.groups;
-    expect(group.total).toBe(3);
-    expect(group.perMethod).toEqual({ PostNL: 3 });
+    expect(group.pickUnits).toBe(3);
+    expect(group.pickPerMethod).toEqual({ PostNL: 3 });
     expect(labelCount(group.buyable)).toBe(3);
   });
 
@@ -142,7 +142,13 @@ describe("buildPicklist", () => {
       },
     ]);
 
-    expect(picklist.groups).toHaveLength(0);
+    // Pick-only SKU rows: nothing of their own to buy.
+    expect(
+      picklist.groups.map((g) => [g.sku, g.shipments.length, g.buyable.length]),
+    ).toEqual([
+      ["BAM-01", 0, 0],
+      ["BAM-02", 0, 0],
+    ]);
     expect(picklist.mixed.map((m) => m.lines)).toEqual([
       [
         { sku: "BAM-01", qty: 1 },
@@ -182,7 +188,132 @@ describe("buildPicklist", () => {
       },
     ]);
 
-    expect(picklist.groups[0].perMethod).toEqual({ Monta: 1 });
+    expect(picklist.groups[0].pickPerMethod).toEqual({ Monta: 1 });
+  });
+});
+
+// The SKU rows are the complete pick list: a mixed order's units count in
+// the pick columns of every SKU it holds, per its own method. Its labels stay
+// on its own row — SKU rows buy, print and count their own stack only.
+describe("buildPicklist pick columns", () => {
+  const mixedOrder = (
+    id: string,
+    method: string,
+    lines: Array<[string, number]>,
+  ) => ({
+    id,
+    metadata: { shipping_method: method },
+    parcels: lines.flatMap(([sku, qty]) =>
+      Array.from({ length: qty }, (_, unit) => ({
+        items:
+          unit === 0 ? [{ sku, title: sku.toLowerCase(), quantity: qty }] : [],
+      })),
+    ),
+  });
+  const shipments = [
+    montaShipment("shp_1", "BAM-01-12", 2),
+    montaShipment("shp_2", "BAM-01-12", 1, { shipping_method: "DHL" }),
+    mixedOrder("shp_3", "DHL", [
+      ["BAM-01-12", 1],
+      ["BAM-01-24", 1],
+    ]),
+    directShipment("shp_4", "BAM-01-24", 3),
+    mixedOrder("shp_5", "PostNL", [
+      ["BAM-01-12", 2],
+      ["BAM-03", 1],
+    ]),
+  ];
+  const picklist = buildPicklist(shipments);
+  const group = (sku: string) =>
+    picklist.groups.find((g) => g.sku === sku) as (typeof picklist.groups)[0];
+
+  it("counts a mixed order's units in each of its SKU rows, per method", () => {
+    // Stack 2× PostNL + 1× DHL; mixed shp_3 adds 1× DHL, shp_5 2× PostNL.
+    expect(group("BAM-01-12").pickPerMethod).toEqual({ DHL: 2, PostNL: 4 });
+    expect(group("BAM-01-12").pickUnits).toBe(6);
+    // No stack of its own: shp_3 1× DHL, direct shp_4 3× DHL.
+    expect(group("BAM-01-24").pickPerMethod).toEqual({ DHL: 4 });
+    expect(group("BAM-01-24").pickUnits).toBe(4);
+    expect(group("BAM-03").pickPerMethod).toEqual({ PostNL: 1 });
+  });
+
+  it("gives a SKU that only occurs in mixed orders a pick-only row", () => {
+    const rows = picklistRows(picklist);
+
+    expect(rows.map((row) => row.key)).toEqual([
+      "sku:BAM-01-12",
+      "sku:BAM-01-24",
+      "sku:BAM-03",
+      "order:shp_3",
+      "order:shp_4",
+      "order:shp_5",
+    ]);
+    const bam0124 = rows[1];
+    expect(bam0124).toEqual({
+      key: "sku:BAM-01-24",
+      label: "BAM-01-24",
+      targets: [],
+      boxes: 0,
+    });
+    // Nothing to buy: the pre-stage walk is the stack, then the orders.
+    expect(prestageQueue(rows, {}).map((row) => row.key)).toEqual([
+      "sku:BAM-01-12",
+      "order:shp_3",
+      "order:shp_4",
+      "order:shp_5",
+    ]);
+  });
+
+  it("keeps a stack row's targets and boxes to its own stack", () => {
+    const [bam0112] = picklistRows(picklist);
+
+    expect(bam0112.targets.map((t) => t.id)).toEqual(["shp_1", "shp_2"]);
+    expect(bam0112.boxes).toBe(3);
+    expect(group("BAM-01-12").shipments.map((s) => s.id)).toEqual([
+      "shp_1",
+      "shp_2",
+    ]);
+  });
+
+  it("counts every label once: the header's totals do not change", () => {
+    const rows = picklistRows(picklist);
+    // shp_1 2 + shp_2 1 + shp_3 2 + shp_4 1 + shp_5 3.
+    expect(labelCount(rows.flatMap((row) => row.targets))).toBe(9);
+    expect(rows.reduce((total, row) => total + row.boxes, 0)).toBe(9);
+    // Every order is on exactly one label row.
+    const ids = rows.flatMap((row) => row.targets.map((t) => t.id));
+    expect([...ids].sort()).toEqual(shipments.map((s) => s.id).sort());
+    expect(
+      runSummary(
+        {},
+        rows.filter((row) => row.targets.length > 0),
+        {
+          orders: shipments.length,
+          labels: 9,
+          skippedLabels: 0,
+        },
+      ),
+    ).toMatchObject({ orders: 5, labels: 9, rows: 4, notPrintedRows: 4 });
+  });
+
+  it("names the mixed order's own-delivery units in that column", () => {
+    const own = buildPicklist([
+      {
+        ...mixedOrder("shp_6", "DHL", [
+          ["BAM-01", 1],
+          ["BAM-02", 1],
+        ]),
+        metadata: { fulfilment_mode: "self_delivery" },
+      },
+    ]);
+
+    expect(own.groups.map((g) => [g.sku, g.pickPerMethod])).toEqual([
+      ["BAM-01", { "Own delivery": 1 }],
+      ["BAM-02", { "Own delivery": 1 }],
+    ]);
+    expect(picklistRows(own).every((row) => row.targets.length === 0)).toBe(
+      true,
+    );
   });
 });
 
@@ -1071,10 +1202,12 @@ describe("picklistRows", () => {
     directShipment("shp_4", "BAM-03", 3),
   ]);
 
-  it("walks the popup top to bottom: stacks, then mixed orders", () => {
+  it("walks the popup top to bottom: SKU rows, then mixed orders", () => {
     expect(picklistRows(picklist).map((row) => row.key)).toEqual([
       "sku:BAM-01",
       "sku:BAM-02",
+      // Pick-only: BAM-03 only occurs in the direct-carrier order shp_4.
+      "sku:BAM-03",
       "order:shp_4",
     ]);
   });
@@ -1085,18 +1218,22 @@ describe("picklistRows", () => {
     expect(picklistRows(picklist).map((row) => row.label)).toEqual([
       "BAM-01",
       "BAM-02",
+      "BAM-03",
       "shp_4",
     ]);
   });
 
   it("counts boxes as parcels, own delivery included, and buys carrier boxes only", () => {
-    const [bam01, bam02, direct] = picklistRows(picklist);
+    const [bam01, bam02, bam03, direct] = picklistRows(picklist);
 
     // shp_2 is one box; shp_3 (own delivery, three per-unit parcels) adds
     // three boxes to pack but buys no label.
     expect(bam01.boxes).toBe(4);
     expect(bam01.targets.map((t) => t.id)).toEqual(["shp_2"]);
     expect(bam02.boxes).toBe(2);
+    // Pick-only: its units are boxed (and labelled) on shp_4's row.
+    expect(bam03.boxes).toBe(0);
+    expect(bam03.targets).toEqual([]);
     // Three units in ONE direct-carrier parcel: one box.
     expect(direct.boxes).toBe(1);
   });

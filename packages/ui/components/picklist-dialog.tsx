@@ -33,8 +33,9 @@ import {
 //   that batch fits any box of that stack.
 // - Orders mixing SKUs — and single-SKU orders boxed as ONE parcel for
 //   several units (the direct-carrier layout), whose label states that box's
-//   contents — are packed one at a time: their own section, one Print per
-//   order, so their labels never mingle with a stack.
+//   contents — are picked with the SKU rows (their units count in each SKU's
+//   columns), but their labels come from a list of their own under the
+//   table, one Print per order, so they never mingle with a stack.
 //
 // A row's status is the printer's truth, not the purchase's: it turns green
 // only when the ERP has mirrored `printed_at` — which it stamps after
@@ -1519,18 +1520,21 @@ export function PicklistDialog({
               <td
                 className={`py-2.5 px-3 ${isTicked ? "text-muted-foreground line-through" : ""}`}
               >
-                {/* The SKU alone: the warehouse picks by SKU, and a stack
-                    row's boxes always equal its Total (every unit is its own
-                    parcel), so neither the product title nor a boxes note
-                    adds anything here. */}
+                {/* The SKU alone: the warehouse picks by SKU, and the row's
+                    Print already names its label count, so neither the
+                    product title nor a boxes note adds anything here. */}
                 <span className="font-medium">{group.sku}</span>
               </td>
+              {/* Units to pick, mixed orders included; the Labels cell
+                  buys and prints this SKU's own stack only. */}
               {picklist.methods.map((method) => (
                 <td key={method} className={numberCell}>
-                  {group.perMethod[method] || ""}
+                  {group.pickPerMethod[method] || ""}
                 </td>
               ))}
-              <td className={`${numberCell} font-semibold`}>{group.total}</td>
+              <td className={`${numberCell} font-semibold`}>
+                {group.pickUnits}
+              </td>
               <td className="py-2.5 px-3 text-right whitespace-nowrap">
                 {statusCell(row.key, row.targets)}
               </td>
@@ -1541,6 +1545,9 @@ export function PicklistDialog({
     </table>
   );
 
+  // The labels of orders with several SKUs (or several units in one
+  // parcel): one line per order. Their units are already counted in the SKU
+  // rows above, so no SKU lines here — only what to print and where it goes.
   const mixedTable = (orders: MixedOrder[]) => (
     <table className="w-full text-sm">
       <tbody>
@@ -1550,25 +1557,24 @@ export function PicklistDialog({
           const isTicked = ticked.includes(row.key);
           return (
             <tr key={row.key} className={`border-t ${rowTone(row.key, isTicked)}`}>
-              <td className="py-2.5 px-3 w-10">
+              <td className="py-2 px-3 w-10">
                 <Checkbox
                   checked={isTicked}
                   onCheckedChange={(checked) => toggle(row.key, checked === true)}
                 />
               </td>
               <td
-                className={`py-2.5 px-3 ${isTicked ? "text-muted-foreground line-through" : ""}`}
+                className={`py-2 px-3 ${isTicked ? "text-muted-foreground line-through" : ""}`}
               >
                 <span className="font-medium">{order.orderLabel}</span>
-                <span className="block text-xs text-muted-foreground">
-                  {order.lines.map((line) => `${line.qty}× ${line.sku}`).join(" · ")}
-                </span>
-                {boxesNote(row.boxes)}
+                {/* Print names the label count; a row without one (own
+                    delivery, pick only) keeps its boxes note. */}
+                {row.targets.length === 0 && boxesNote(row.boxes)}
               </td>
-              <td className="py-2.5 px-3 text-right text-xs text-muted-foreground whitespace-nowrap">
+              <td className="py-2 px-3 text-right text-xs text-muted-foreground whitespace-nowrap">
                 {order.method}
               </td>
-              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+              <td className="py-2 px-3 text-right whitespace-nowrap">
                 {statusCell(row.key, row.targets)}
               </td>
             </tr>
@@ -1626,7 +1632,8 @@ export function PicklistDialog({
           <DialogDescription>
             Pick per row, hit Print once the stack of boxes is packed — any
             label from that batch fits any box in the row. Stick the labels,
-            tick the row. Mixed orders are packed one at a time.
+            tick the row. Orders with several SKUs are counted in the SKU rows
+            and print their labels from the list below.
           </DialogDescription>
         </DialogHeader>
 
@@ -1738,7 +1745,7 @@ export function PicklistDialog({
 
             {picklist.mixed.length > 0 && (
               <div className={picklist.groups.length > 0 ? "border-t" : ""}>
-                {sectionTitle("Mixed orders — pack one at a time")}
+                {sectionTitle("Labels per order")}
                 {mixedTable(picklist.mixed)}
               </div>
             )}

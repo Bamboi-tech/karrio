@@ -8,7 +8,9 @@
 // fits any box of the stack. That invariant is CHECKED per shipment, not
 // assumed: a direct-carrier order packs all units into one parcel
 // (parcels ≠ units), so its one label covers a box with different contents —
-// it is packed one at a time, never pooled into a stack.
+// its labels get a row of their own, never pooled into a stack. Picking is
+// another matter: every unit, mixed orders included, is counted in the pick
+// columns of its SKU row.
 
 const SELF_DELIVERY = "self_delivery";
 export const OWN_DELIVERY_METHOD = "Own delivery";
@@ -43,8 +45,17 @@ export interface ShipmentSummary {
 export interface SkuGroup {
   sku: string;
   title: string;
-  total: number;
-  perMethod: Record<string, number>;
+  // The pick list: units of this SKU to take off the shelf, per method
+  // column and in all — the stack's own units PLUS this SKU's units in the
+  // orders that mix SKUs (or pack several units in one parcel), so the
+  // picker reads one complete count per SKU. Units, never labels or boxes:
+  // label and box counts come from shipments/buyable (labelCount), which
+  // hold the stack's own shipments only — a mixed order's labels stay on
+  // its own row.
+  pickUnits: number;
+  pickPerMethod: Record<string, number>;
+  // The stack: single-SKU orders whose every unit is its own parcel. Empty
+  // for a SKU that only occurs in mixed orders — a pick-only row.
   shipments: ShipmentSummary[];
   // What Print buys: carrier shipments only — own delivery never buys a
   // label, its boxes go on the van and the row is pick-only.
@@ -179,9 +190,39 @@ export const progressLabels = (
   };
 };
 
+const emptyGroup = (sku: string, title: string): SkuGroup => ({
+  sku,
+  title,
+  pickUnits: 0,
+  pickPerMethod: {},
+  shipments: [],
+  buyable: [],
+});
+
+// Adds units to a SKU row's pick columns only: its stack (shipments,
+// buyable) and with it every label count stay as they are.
+const withPick = (
+  group: SkuGroup,
+  method: string,
+  qty: number,
+  title: string,
+): SkuGroup => ({
+  ...group,
+  title: group.title || title,
+  pickUnits: group.pickUnits + qty,
+  pickPerMethod: {
+    ...group.pickPerMethod,
+    [method]: (group.pickPerMethod[method] || 0) + qty,
+  },
+});
+
 // An order whose address was resolved late (the ERP stamps
 // address_resolved_at on its new draft) is grouped like any other: it joins
-// the stack of its SKU, or is packed one at a time when it is mixed.
+// the stack of its SKU, or gets a label row of its own when it is mixed.
+//
+// Every unit is counted in the pick columns of its SKU row, mixed orders
+// included: for picking it does not matter how an order is boxed. A SKU that
+// only occurs in mixed orders still gets a row — pick-only, nothing to buy.
 export function buildPicklist(shipments: PicklistShipmentLike[]): Picklist {
   const groups = new Map<string, SkuGroup>();
   const mixed: MixedOrder[] = [];
@@ -224,30 +265,34 @@ export function buildPicklist(shipments: PicklistShipmentLike[]): Picklist {
     // stack". That holds only for a single-SKU order whose every unit is its
     // own parcel (Monta seeds one parcel per unit). A single-SKU order boxed
     // as one parcel for several units (the direct-carrier layout) breaks the
-    // promise — its label states that box's weight and contents — so it is
-    // packed one at a time alongside the genuinely mixed orders.
+    // promise — its label states that box's weight and contents — so, like
+    // the genuinely mixed orders, its units are picked with the SKU rows but
+    // its labels print from its own per-order line.
     if (perSku.size > 1 || summary.labels !== units) {
+      perSku.forEach(({ qty, title }, sku) =>
+        groups.set(
+          sku,
+          withPick(
+            groups.get(sku) || emptyGroup(sku, title),
+            method,
+            qty,
+            title,
+          ),
+        ),
+      );
       mixed.push({ ...summary, lines });
       continue;
     }
 
     const [sku, { qty, title }] = Array.from(perSku)[0];
-    const group = groups.get(sku) || {
-      sku,
+    const group = withPick(
+      groups.get(sku) || emptyGroup(sku, title),
+      method,
+      qty,
       title,
-      total: 0,
-      perMethod: {},
-      shipments: [],
-      buyable: [],
-    };
+    );
     groups.set(sku, {
       ...group,
-      title: group.title || title,
-      total: group.total + qty,
-      perMethod: {
-        ...group.perMethod,
-        [method]: (group.perMethod[method] || 0) + qty,
-      },
       shipments: [...group.shipments, summary],
       buyable: own ? group.buyable : [...group.buyable, summary],
     });
@@ -269,9 +314,11 @@ export interface PicklistRow {
   // The row's name in an ERP print batch: the stack's SKU or the order
   // number — what the warehouse calls the row.
   label: string;
-  // What Print buys: carrier shipments only (own delivery is pick-only).
+  // What Print buys: carrier shipments only (own delivery is pick-only, and
+  // so is a SKU row without a stack of its own: empty).
   targets: ShipmentSummary[];
-  // Boxes to pack for the row: every parcel, own delivery included.
+  // Boxes to pack for the row: every parcel of its own shipments, own
+  // delivery included — a SKU row never counts mixed orders' boxes.
   boxes: number;
 }
 
@@ -281,8 +328,9 @@ const ROW_LABEL_MAX_LENGTH = 140;
 export const stackKey = (sku: string): string => `sku:${sku}`;
 export const orderKey = (id: string): string => `order:${id}`;
 
-// The popup's rows in display order: SKU stacks, then mixed orders. A
-// "pre-stage labels" run walks them in exactly this order.
+// The popup's rows in display order: SKU rows, then mixed orders. A
+// "pre-stage labels" run walks them in exactly this order, skipping rows
+// with nothing to buy (prestageQueue) — a pick-only SKU row among them.
 export function picklistRows({ groups, mixed }: Picklist): PicklistRow[] {
   return [
     ...groups.map((group) => ({

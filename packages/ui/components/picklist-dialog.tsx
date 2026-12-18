@@ -1519,13 +1519,11 @@ export function PicklistDialog({
               <td
                 className={`py-2.5 px-3 ${isTicked ? "text-muted-foreground line-through" : ""}`}
               >
+                {/* The SKU alone: the warehouse picks by SKU, and a stack
+                    row's boxes always equal its Total (every unit is its own
+                    parcel), so neither the product title nor a boxes note
+                    adds anything here. */}
                 <span className="font-medium">{group.sku}</span>
-                {group.title && (
-                  <span className="block text-xs text-muted-foreground">
-                    {group.title}
-                  </span>
-                )}
-                {boxesNote(row.boxes)}
               </td>
               {picklist.methods.map((method) => (
                 <td key={method} className={numberCell}>

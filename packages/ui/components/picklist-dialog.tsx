@@ -1745,7 +1745,7 @@ export function PicklistDialog({
 
             {picklist.mixed.length > 0 && (
               <div className={picklist.groups.length > 0 ? "border-t" : ""}>
-                {sectionTitle("Labels per order (several SKUs)")}
+                {sectionTitle("Labels per order")}
                 {mixedTable(picklist.mixed)}
               </div>
             )}

@@ -244,14 +244,21 @@ class TrackersDetails(APIView):
     def get(self, request: Request, identifier: str):
         """
         Retrieve a package tracker
+
+        The public tracking page calls this without credentials: it looks a
+        tracker up by its ID and gets the fields it shows.
         """
-        __filter = Q(pk=identifier) | Q(
-            tracking_number=identifier
+        if not getattr(request.user, "is_authenticated", False):
+            tracker = models.Tracking.objects.get(pk=identifier)
+
+            return Response(serializers.PublicTrackingStatus(tracker).data)
+
+        trackers = models.Tracking.access_by(request).filter(
+            Q(pk=identifier) | Q(tracking_number=identifier)
         )
-        trackers = models.Tracking.objects.filter(__filter)
 
         if len(trackers) == 0:
-            models.Tracking.objects.get(__filter)
+            trackers.get()  # raises DoesNotExist
 
         return Response(serializers.TrackingStatus(trackers.first()).data)
 

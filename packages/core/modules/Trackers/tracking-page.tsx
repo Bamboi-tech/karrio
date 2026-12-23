@@ -33,7 +33,7 @@ export default async function Page({ params }: { params: Promise<Collection> }) 
     .then(({ data }) => ({ data, message: null }))
     .catch((_) => {
       console.log(_.response?.data?.errors || _.response);
-      return { data: null, message: `No Tracker ID nor Tracking Number found for ${id}` };
+      return { data: null, message: `No Tracker ID found for ${id}` };
     });
 
   const computeEvents = (tracker: TrackingStatus): DayEvents => {

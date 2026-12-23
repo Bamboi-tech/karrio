@@ -1346,6 +1346,46 @@ class TrackingStatus(TrackerDetails):
     )
 
 
+class PublicTrackingEvent(serializers.Serializer):
+    """The tracking event fields the public tracking page shows."""
+
+    date = serializers.CharField(
+        required=False, help_text="The tracking event's date. Format: `YYYY-MM-DD`"
+    )
+    time = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="The tracking event's time. Format: `HH:MM AM/PM`",
+    )
+    description = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="The tracking event's description",
+    )
+    location = serializers.CharField(
+        required=False, help_text="The tracking event's location"
+    )
+
+
+class PublicTrackingStatus(serializers.Serializer):
+    """The tracker fields the public tracking page shows.
+
+    Fields are listed one by one on purpose: a field added to TrackingStatus
+    is only part of this payload when it is added here too.
+    """
+
+    id = serializers.CharField(help_text="A unique identifier")
+    object_type = serializers.CharField(help_text="Specifies the object type")
+    carrier_name = serializers.CharField(help_text="The tracking carrier")
+    tracking_number = serializers.CharField(help_text="The shipment tracking number")
+    status = serializers.CharField(help_text="The current tracking status")
+    delivered = serializers.BooleanField(
+        help_text="Specified whether the related shipment was delivered"
+    )
+    estimated_delivery = serializers.CharField(help_text="The delivery estimated date")
+    events = PublicTrackingEvent(many=True, help_text="The tracking details events")
+
+
 class ShippingDocument(serializers.Serializer):
     """Serializer for shipping document download response."""
 

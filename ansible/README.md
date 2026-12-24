@@ -34,6 +34,8 @@ The playbook:
 3. Authenticates Docker to Artifact Registry (the VM's service account has pull access)
 4. Brings up the compose stack (`vars/karrio-compose.yaml`, project name `karrio`)
 
+A deploy does not restart Docker, so the database, Redis and Caddy keep running. Compose recreates only the containers whose image or settings changed, and Caddy is restarted when the Caddyfile changed. A deploy of the tag that already runs therefore restarts nothing; to restart the worker use the **Karrio worker (status / restart)** workflow. Docker itself restarts only when `/etc/docker/daemon.json` changes.
+
 ## Custom images (built from this fork)
 
 The stack runs **our own images** built from this fork — `karrio-server` and `karrio-dashboard` in Artifact Registry (`europe-north2-docker.pkg.dev/bamboi-tech/bamboi-karrio/`, managed by `../terraform/artifact_registry.tf`). The `plugins/` directory (incl. monta) is **baked into the server image** by `docker/api/Dockerfile`, and any fork changes to karrio itself ship too.

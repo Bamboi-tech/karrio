@@ -15,7 +15,22 @@
 
 name: karrio-tests
 
-on: [push]
+# None of the jobs below reads anything under ansible/ except ansible/files (the worker
+# health probe and its tests). A push that only changes the deployment, such as a release
+# pin in ansible/vars, therefore starts no run. Add a path here when a job starts to read
+# another file under ansible/.
+on:
+  push:
+    paths:
+      - "**"
+      - "!ansible/**"
+      - "ansible/files/**"
+
+# A newer push to a branch cancels the run of the older one. Runs on main are never
+# cancelled or held back: each gets a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

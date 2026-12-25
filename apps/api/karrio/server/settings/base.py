@@ -385,6 +385,10 @@ DATABASES = {
     }
 }
 
+# Restores that in-memory database from a snapshot of the migrated schema
+# instead of applying every migration on each run; other databases are untouched.
+TEST_RUNNER = "karrio.server.core.db_snapshot.TestRunner"
+
 # Speed up test suite: use fast MD5 hasher instead of bcrypt/PBKDF2
 # This only applies when running `manage.py test` — production is unaffected
 import sys as _sys

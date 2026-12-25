@@ -15,6 +15,12 @@
   roles:
     - role: "nickjj.docker"
       tags: ["docker"]
+      vars:
+        # The role writes /etc/docker/daemon.json and restarts Docker when that file
+        # changes. With the data-root given here, the file is the same on every run. A
+        # task of this playbook used to rewrite it after the role, so on every deploy the
+        # role changed it back and restarted Docker, for a moment without the data-root.
+        docker__daemon_json: '"data-root": "/data/docker"'
   pre_tasks:
     - name: Load vars
       include_vars: "vars/{{ env | default('staging') }}.yaml"
@@ -94,54 +100,53 @@
 
   tasks:
     # ============================================
-    # Docker & Containerd Data Migration
+    # Containerd data on the external disk
     # ============================================
-    - name: Stop Docker and Containerd
-      ansible.builtin.service:
-        name: "{{ item }}"
-        state: stopped
-      loop:
-        - docker
-        - containerd
-      ignore_errors: true
-
-    - name: Create containerd directory on external disk
-      ansible.builtin.file:
-        path: /data/containerd
-        state: directory
-        mode: "0711"
-
+    # A one-time move. Once /var/lib/containerd is the link to /data, a deploy does not
+    # stop Docker: the database, Redis and Caddy keep running, and compose below only
+    # recreates the containers whose image or settings changed.
     - name: Check if /var/lib/containerd exists
       ansible.builtin.stat:
         path: /var/lib/containerd
       register: containerd_stat
 
-    - name: Move existing containerd data to /data
-      ansible.builtin.shell: |
-        mv /var/lib/containerd/* /data/containerd/
-        rm -rf /var/lib/containerd
-      when: containerd_stat.stat.exists and containerd_stat.stat.isdir and not containerd_stat.stat.islnk
+    - name: Check if the containerd directory on the external disk exists
+      ansible.builtin.stat:
+        path: /data/containerd
+      register: containerd_data_stat
 
-    - name: Symlink /var/lib/containerd to /data/containerd
-      ansible.builtin.file:
-        src: /data/containerd
-        dest: /var/lib/containerd
-        state: link
-        force: yes
+    - name: Move containerd data to the external disk
+      when: >-
+        containerd_stat.stat.lnk_source | default('') != '/data/containerd'
+        or not containerd_data_stat.stat.exists
+      block:
+        - name: Stop Docker and Containerd
+          ansible.builtin.service:
+            name: "{{ item }}"
+            state: stopped
+          loop:
+            - docker
+            - containerd
+          ignore_errors: true
 
-    # Must run after nickjj.docker - role overwrites daemon.json
-    - name: Configure Docker to use external disk (data-root)
-      ansible.builtin.copy:
-        dest: /etc/docker/daemon.json
-        content: |
-          {
-            "data-root": "/data/docker",
-            "log-driver": "journald",
-            "features": {
-              "buildkit": true
-            }
-          }
-        mode: "0644"
+        - name: Create containerd directory on external disk
+          ansible.builtin.file:
+            path: /data/containerd
+            state: directory
+            mode: "0711"
+
+        - name: Move existing containerd data to /data
+          ansible.builtin.shell: |
+            mv /var/lib/containerd/* /data/containerd/
+            rm -rf /var/lib/containerd
+          when: containerd_stat.stat.exists and containerd_stat.stat.isdir and not containerd_stat.stat.islnk
+
+        - name: Symlink /var/lib/containerd to /data/containerd
+          ansible.builtin.file:
+            src: /data/containerd
+            dest: /var/lib/containerd
+            state: link
+            force: yes
 
     - name: Start Docker and Containerd
       ansible.builtin.service:
@@ -185,6 +190,7 @@
         src: templates/Caddyfile.j2
         dest: /home/karrio/Caddyfile
         mode: "0644"
+      register: caddyfile
 
     # ============================================
     # Run the stack (custom images from Artifact Registry;
@@ -207,6 +213,17 @@
       vars:
         api_container: >-
           {{ output.containers | selectattr('Service', 'equalto', 'api') | first }}
+
+    # Caddy reads the bind-mounted Caddyfile when it starts. The Docker restart on every
+    # deploy used to do this as a side effect.
+    - name: Restart Caddy to load a changed Caddyfile
+      community.docker.docker_compose_v2:
+        project_name: karrio
+        definition: "{{ compose }}"
+        services:
+          - caddy
+        state: restarted
+      when: caddyfile is changed
 
     - name: Deployment summary
       ansible.builtin.debug:

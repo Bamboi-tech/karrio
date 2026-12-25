@@ -30,6 +30,11 @@ from karrio.server.core.tests.test_constance_batch import (
     TestBatchFetchConstance,
     TestUpdateSettings,
 )
+from karrio.server.core.tests.test_db_snapshot import (
+    TestFingerprint,
+    TestRestoreAndSave,
+    TestSnapshotTargets,
+)
 from karrio.server.core.tests.test_erp_gate import (
     TestLabelGate,
     TestShipmentActionRelay,

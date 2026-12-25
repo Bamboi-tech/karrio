@@ -33,5 +33,5 @@ Deze repo is de fork van `karrioapi/karrio` die Bamboi zelf host. `AGENTS.md`, `
 
 ## Testen
 
-13. `unittest` en `karrio test`, geen pytest. Op macOS heeft WeasyPrint GLib nodig, anders breekt elke Django-test bij de import: `DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib karrio test --failfast karrio.server.<module>.tests`. Een run boot ~25 s; bundel modules in één aanroep.
+13. `unittest` en `karrio test`, geen pytest. Op macOS heeft WeasyPrint GLib nodig, anders breekt elke Django-test bij de import: `DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib karrio test --failfast karrio.server.<module>.tests`. De eerste run boot ~30 s, volgende runs ~5 s zolang de migraties gelijk blijven: `karrio test` bewaart de gemigreerde testdatabase in `~/.cache/karrio/test-db` (uit met `KARRIO_TEST_DB_CACHE=0`).
 14. De Monta-connector is van de fork en staat in `plugins/monta/`, buiten `bin/run-sdk-tests`. Test hem apart met `python -m unittest discover -v plugins/monta/tests`, met `modules/sdk` en `plugins/monta` editable geïnstalleerd (zoals `monta-plugin-tests.yml`).

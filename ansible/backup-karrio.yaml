@@ -23,14 +23,15 @@
       ansible.builtin.include_vars: "vault/env/{{ env | default('staging') }}.yaml"
 
   tasks:
-    # The dump holds customer data: only root can read it, and it is removed
-    # from the VM even when a step fails.
+    # The dump holds customer data: only the user that runs this (root on the
+    # VM) can read it, and it is removed from the VM even when a step fails.
     - name: Dump the database and upload it to GCS
       block:
         - name: Create backup directory on VM
           ansible.builtin.file:
             path: "{{ backup_dir }}"
             state: directory
+            owner: "{{ ansible_facts['user_id'] }}"
             mode: "0700"
 
         # Without pipefail the exit code is gzip's, so a failed pg_dump would
@@ -39,6 +40,7 @@
           ansible.builtin.shell:
             cmd: >-
               set -o pipefail;
+              umask 077;
               docker exec {{ db_container }}
               pg_dump -U {{ database_username }} -d {{ database_name }} --no-owner
               | gzip > {{ backup_file }}

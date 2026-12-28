@@ -24,6 +24,7 @@ exit "$(cat "$FAKE_DIR/docker_rc")"
 FAKE_GCLOUD = """#!/bin/bash
 [ "$(cat "$FAKE_DIR/gcloud_rc")" = 0 ] || exit 1
 echo "$@" >> "$FAKE_DIR/gcloud_calls"
+ls -ld "$(dirname "$3")" "$3" | cut -c1-10 > "$FAKE_DIR/modes"
 cp "${@:3:$#-3}" "$FAKE_DIR/uploaded/"
 """
 
@@ -96,6 +97,7 @@ class TestBackupPlaybook(unittest.TestCase):
             (self.dir / "gcloud_calls").read_text(),
             r" gs://bamboi-karrio-backups/staging/\d{4}-\d{2}-\d{2}/\n$",
         )
+        self.assertEqual((self.dir / "modes").read_text().split(), ["drwx------", "-rw-------"])
         self.assertIn(f"{upload.name}: {upload.stat().st_size} bytes", result.stdout)
         self.assertFalse(self.backup_dir.exists())
 

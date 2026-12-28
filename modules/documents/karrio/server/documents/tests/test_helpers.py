@@ -1,3 +1,4 @@
+import enum
 import types
 import datetime
 from unittest import mock
@@ -6,6 +7,7 @@ import jinja2
 import jinja2.sandbox
 import weasyprint
 
+import karrio.lib as lib
 import karrio.server.manager.models as manager_models
 import karrio.server.orders.models as order_models
 import karrio.server.documents.utils as utils
@@ -188,6 +190,31 @@ class TestTemplateHelpers(APITestCase):
             with self.subTest(expression=expression):
                 self.assertEqual(render("{{ %s }}" % expression), str(expected))
 
+    def test_helper_sets_have_a_fixed_text(self):
+        self.assertEqual(
+            render("{{ lib }}, {{ lib.datetime }}, {{ utils }}, {{ [lib] }}"),
+            "lib helpers, lib.datetime helpers, utils helpers, [lib helpers]",
+        )
+
+    def test_json_helpers_write_other_objects_as_text(self):
+        """Test that an object is one text in the JSON, not a list of its attributes"""
+        for expression, expected in {
+            "lib.to_json(lib)": '"lib helpers"',
+            "lib.to_json(cycler(1, 2))": '"Cycler"',
+            "lib.to_dict({'a': cycler(1, 2)})": {"a": "Cycler"},
+            "lib.to_dict_safe({'a': lib})": {"a": "lib helpers"},
+        }.items():
+            with self.subTest(expression=expression):
+                self.assertEqual(render("{{ %s }}" % expression), str(expected))
+
+    def test_json_helpers_write_plain_values_like_the_library(self):
+        for name in ["to_json", "to_dict", "to_dict_safe"]:
+            for value in PLAIN_VALUES:
+                with self.subTest(helper=name, value=value):
+                    helper = render_values([f"lib.{name}"])[f"lib.{name}"]
+
+                    self.assertEqual(helper(value), getattr(lib, name)(value))
+
     def test_create_barcode_uses_the_drawing_options(self):
         """Test that drawing options apply and other writer attributes do not"""
         plain = utils.create_barcode("123")
@@ -278,6 +305,19 @@ ORDER_DATA = dict(
     ],
     test_mode=True,
 )
+
+Colour = enum.Enum("Colour", {"red": "RED"})
+
+# Values that the JSON helpers write in the same way as karrio.lib.
+PLAIN_VALUES = [
+    {"b": 1, "a": [1, None, "", 2.5, True], "c": {"d": "x, }"}},
+    [{"a": None}, "b", (1, 2)],
+    {"colour": Colour.red, "missing": jinja2.Undefined()},
+    jinja2.Undefined(),
+    '{"a": 1, "b": null}',
+    None,
+    5,
+]
 
 # One example per helper: the expression in a template and the text it writes.
 EXAMPLES = {

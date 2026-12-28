@@ -1,5 +1,6 @@
 """The names a document template can use next to its data."""
 
+import enum
 import types
 import typing
 import decimal
@@ -44,10 +45,7 @@ LIB_HELPERS = [
     "fiso_timestamp",
     "to_date",
     "to_next_business_datetime",
-    # JSON, query strings and base64
-    "to_json",
-    "to_dict",
-    "to_dict_safe",
+    # query strings and base64
     "to_query_string",
     "to_query_unquote",
     "encode_base64",
@@ -77,6 +75,52 @@ class HelperSet(types.SimpleNamespace):
 
         return jinja2.StrictUndefined(hint=f"{self._label} has no helper '{name}'")
 
+    def __repr__(self) -> str:
+        return f"{self._label} helpers"
+
+    __str__ = __repr__
+
+
+def to_plain(value: typing.Any) -> typing.Any:
+    """Copy a value into new dicts, lists and simple values.
+
+    Serializer data keeps its content and loses its extra attributes. An enum
+    becomes its value, another object its text, or its type name if it has none.
+    """
+    if isinstance(value, dict):
+        return {to_plain(key): to_plain(item) for key, item in value.items()}
+
+    if isinstance(value, tuple):
+        return tuple(to_plain(item) for item in value)
+
+    if isinstance(value, (list, set, frozenset)):
+        return [to_plain(item) for item in value]
+
+    if isinstance(value, enum.Enum):
+        return to_plain(value.value)
+
+    if isinstance(value, SIMPLE_TYPES):
+        return value
+
+    has_text = type(value).__str__ is not object.__str__
+    return str(value) if has_text else type(value).__name__
+
+
+def to_json(value: typing.Any) -> str:
+    return lib.to_json(to_plain(value))
+
+
+def to_dict(value: typing.Any, clear_empty: bool = None) -> typing.Any:
+    if isinstance(value, (str, bytes)):
+        return lib.to_dict(value, clear_empty=clear_empty)
+
+    # The list keeps an object that becomes text from being read as JSON.
+    return lib.to_dict([to_plain(value)], clear_empty=clear_empty)[0]
+
+
+def to_dict_safe(response: typing.Any) -> dict:
+    return lib.to_dict_safe(to_plain(response))
+
 
 LIB = HelperSet(
     "lib",
@@ -88,6 +132,9 @@ LIB = HelperSet(
         timedelta=datetime.timedelta,
         timezone=datetime.timezone,
     ),
+    to_json=to_json,
+    to_dict=to_dict,
+    to_dict_safe=to_dict_safe,
     **{name: getattr(lib, name) for name in LIB_HELPERS},
 )
 UTILS = HelperSet(
@@ -97,21 +144,3 @@ UTILS = HelperSet(
     create_barcode=utils.create_barcode,
     generate_code=utils.generate_code,
 )
-
-
-def to_plain(value: typing.Any) -> typing.Any:
-    """Copy a value into new dicts, lists and simple values.
-
-    Serializer data keeps its content and loses its extra attributes. A value
-    of another type becomes the text that a template would write for it.
-    """
-    if isinstance(value, dict):
-        return {to_plain(key): to_plain(item) for key, item in value.items()}
-
-    if isinstance(value, tuple):
-        return tuple(to_plain(item) for item in value)
-
-    if isinstance(value, (list, set, frozenset)):
-        return [to_plain(item) for item in value]
-
-    return value if isinstance(value, SIMPLE_TYPES) else str(value)

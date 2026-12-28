@@ -10,6 +10,25 @@ import karrio.lib as lib
 datetime = datetime
 date_format = lib.fdatetime
 
+# The drawing options of a barcode image. The writer has other attributes too.
+BARCODE_OPTIONS = [
+    "module_width",
+    "module_height",
+    "quiet_zone",
+    "margin_top",
+    "margin_bottom",
+    "guard_height_factor",
+    "background",
+    "foreground",
+    "human",
+    "center_text",
+    "font_size",
+    "text_distance",
+    "text_line_distance",
+    "mode",
+    "dpi",
+]
+
 ORDER_SAMPLE = dict(
     order={
         "id": "ord_028e5cb83814487a9546d0690260f0ee",
@@ -2413,7 +2432,9 @@ def create_barcode(
         "text_distance": 0.0,
         "dpi": 300,
     }
-    default_options.update(options)
+    default_options.update(
+        {key: value for key, value in options.items() if key in BARCODE_OPTIONS}
+    )
 
     barcode = Code128(value, writer=ImageWriter()).render(
         writer_options=default_options, text=""

@@ -506,8 +506,8 @@ PERMISSION_CLASSES = [
 # - ANON_RATE_LIMIT: Rate limit for anonymous users (default: "60/minute")
 # - USER_RATE_LIMIT: Rate limit for authenticated users (default: "600/minute")
 # - CARRIER_REQUEST_RATE_LIMIT: Rate limit for carrier requests (default: "300/minute")
-# - ACCOUNT_MAIL_RATE_LIMIT: Account mails requested per client address (default: "10/hour")
-# - ACCOUNT_MAIL_RECIPIENT_RATE_LIMIT: Account mails requested per email address (default: "5/hour")
+# - ACCOUNT_MAIL_RATE_LIMIT: Password resets, email changes and sign-ups per client address (default: "10/hour")
+# - ACCOUNT_MAIL_RECIPIENT_RATE_LIMIT: The same requests per email address (default: "5/hour")
 REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": PERMISSION_CLASSES,
     "DEFAULT_AUTHENTICATION_CLASSES": AUTHENTICATION_CLASSES,

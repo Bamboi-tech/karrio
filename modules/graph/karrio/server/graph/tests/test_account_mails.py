@@ -7,6 +7,7 @@ from django.contrib.auth import get_user_model
 from django.core import mail
 from django.core.cache import cache
 from django.test import override_settings
+from rest_framework.renderers import JSONRenderer
 from rest_framework.throttling import SimpleRateThrottle
 
 from karrio.server.core.logging import logger
@@ -136,6 +137,12 @@ class AccountMailTestCase(GraphTestCase):
             REMOTE_ADDR=proxy or address,
             **({"HTTP_X_FORWARDED_FOR": address} if proxy else {}),
         )
+
+    def assertFormError(self, response):
+        """The form of the sign-up refused the email address."""
+        self.assertIsNotNone(response.data.get("errors"), response.data)
+        self.assertRegex(response.data["errors"][0]["message"], r"^email: ")
+        self.assertNotIn("status_code", response.data["errors"][0])
 
     def assertLimited(self, response):
         self.assertIsNotNone(response.data.get("errors"), response.data)
@@ -271,6 +278,49 @@ class TestAccountMailLinks(AccountMailTestCase):
 
         self.assertFalse(User.objects.filter(email="unknown@example.com").exists())
 
+    def test_email_change_uses_the_cleaned_address(self):
+        self.assertResponseNoErrors(self.request_email_change("  new@example.com\t"))
+
+        self.assertEqual(mail.outbox[0].to, ["new@example.com"])
+        link = self.assertLinks(r"^https://app\.example\.com/email/change\?token=")[0]
+        response = self.query(
+            """
+            mutation confirm_email_change($data: ConfirmEmailChangeMutationInput!) {
+              confirm_email_change(input: $data) {
+                user {
+                  email
+                }
+              }
+            }
+            """,
+            operation_name="confirm_email_change",
+            variables=dict(data=dict(token=link.split("token=")[1])),
+        )
+
+        self.assertResponseNoErrors(response)
+        self.assertEqual(
+            response.data["data"]["confirm_email_change"]["user"]["email"],
+            "new@example.com",
+        )
+
+    def test_email_change_needs_one_email_address(self):
+        for email in [
+            "",
+            "   ",
+            "new",
+            "new@",
+            "new@example.com, other@example.com",
+            "new@example.com\nother@example.com",
+            "New <new@example.com>",
+        ]:
+            with self.subTest(email=email):
+                response = self.request_email_change(email)
+
+                self.assertIsNotNone(response.data.get("errors"), response.data)
+                self.assertEqual(response.data["errors"][0].get("status_code"), 400)
+                self.assertIn("email", response.data["errors"][0]["message"])
+                self.assertEqual(mail.outbox, [])
+
     def test_sign_up_without_mail_needs_no_dashboard_address(self):
         with override_settings(DASHBOARD_URL="", EMAIL_ENABLED=False):
             self.assertResponseNoErrors(self.register_user())
@@ -379,3 +429,63 @@ class TestAccountMailLimits(AccountMailTestCase):
             {recipient for message in mail.outbox for recipient in message.to},
             {"known@example.com"},
         )
+
+    def test_spaces_around_an_address_make_no_difference(self):
+        for index in range(MAILS_PER_RECIPIENT):
+            self.assertResponseNoErrors(
+                self.request_email_change(" " * index + "changed@example.com")
+            )
+
+        for email in [" " * 6 + "changed@example.com", "changed@example.com "]:
+            self.assertLimited(self.request_email_change(email))
+            self.assertLimited(self.register_user(email))
+        self.assertEqual(len(mail.outbox), MAILS_PER_RECIPIENT)
+
+    def test_sign_ups_for_an_existing_account_count(self):
+        for email_enabled in [True, False]:
+            with self.subTest(email_enabled=email_enabled):
+                cache.clear()
+
+                with override_settings(EMAIL_ENABLED=email_enabled):
+                    for index in range(MAILS_PER_RECIPIENT):
+                        self.set_client(f"192.0.2.{index}")
+                        self.assertFormError(self.register_user("known@example.com"))
+
+                    self.set_client("192.0.2.100")
+                    self.assertLimited(self.register_user("known@example.com"))
+
+    def test_sign_ups_with_an_invalid_form_count_for_the_client(self):
+        self.set_client("192.0.2.1")
+        for index in range(MAILS_PER_CLIENT):
+            self.assertFormError(self.register_user(f"no-address-{index}"))
+
+        self.assertLimited(self.register_user())
+        self.assertFalse(User.objects.filter(email="signup@example.com").exists())
+
+        self.set_client("192.0.2.2")
+        self.assertResponseNoErrors(self.register_user())
+
+    def test_sign_up_with_an_odd_address_gets_the_form_errors(self):
+        for email in ["", "  ", "no-address", "\ud800@example.com", "a" * 5000]:
+            # Escaped JSON, to send a character that has no UTF-8 encoding.
+            with self.subTest(email=ascii(email[:20])):
+                with mock.patch.object(JSONRenderer, "ensure_ascii", True):
+                    self.assertFormError(self.register_user(email))
+
+        # Without an address there is no recipient to count.
+        for index in range(MAILS_PER_RECIPIENT + 1):
+            self.set_client(f"192.0.2.{index}")
+            self.assertFormError(self.register_user(""))
+
+    def test_refused_sign_up_is_logged_at_info_level(self):
+        for index in range(MAILS_PER_CLIENT):
+            self.request_password_reset(f"user{index}@example.com")
+
+        records = []
+        sink = logger.add(lambda message: records.append(message.record), level=0)
+        self.addCleanup(logger.remove, sink)
+        self.assertLimited(self.register_user())
+
+        refusals = [_ for _ in records if "registration" in _["message"]]
+        self.assertEqual([_["level"].name for _ in refusals], ["INFO"])
+        self.assertIsNone(refusals[0]["exception"])

@@ -35,6 +35,10 @@ class ConfirmPasswordResetForm(auth.SetPasswordForm):
             raise exceptions.ValidationError("invalid or expired url token")
 
 
+class EmailChangeRequestForm(forms.Form):
+    email = forms.EmailField()
+
+
 class ResetPasswordRequestForm(auth.PasswordResetForm):
     redirect_url = forms.URLField()
     from_email = confirm._get_validated_field("EMAIL_FROM_ADDRESS")

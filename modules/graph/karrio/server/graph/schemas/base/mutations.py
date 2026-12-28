@@ -188,16 +188,22 @@ class RequestEmailChangeMutation(utils.BaseMutation):
         info: Info, email: str, password: str, redirect_url: str
     ) -> "RequestEmailChangeMutation":
         link = get_dashboard_link("/email/change")
-        throttles.check_account_mail(info.context.request, email)
+        form = forms.EmailChangeRequestForm(data=dict(email=email))
+
+        if not form.is_valid():
+            raise exceptions.ValidationError(form.errors)
+
+        new_email = form.cleaned_data["email"]
+        throttles.check_account_mail(info.context.request, new_email)
 
         try:
             token = ConfirmationToken.for_data(
                 user=info.context.request.user,
-                data=dict(new_email=email),
+                data=dict(new_email=new_email),
             )
 
             send_email(
-                emails=[email],
+                emails=[new_email],
                 subject="Confirm your new email address",
                 email_template="karrio/email_change_email.html",
                 text_template="karrio/email_change_email.txt",
@@ -259,6 +265,8 @@ class RegisterUserMutation(utils.BaseMutation):
             )
 
         try:
+            throttles.check_account_mail(info.context.request, input.get("email"))
+
             form = user_forms.SignUpForm(data=input)
             if not form.is_valid():
                 errors = []
@@ -267,14 +275,12 @@ class RegisterUserMutation(utils.BaseMutation):
                         errors.append(f"{field}: {message}")
                 raise Exception(". ".join(errors))
 
-            if settings.EMAIL_ENABLED:
-                throttles.check_account_mail(
-                    info.context.request, form.cleaned_data["email"]
-                )
-
             user = form.save()
 
             return RegisterUserMutation(user=user)  # type:ignore
+        except exceptions.Throttled as e:
+            logger.info("User registration refused", error=str(e))
+            raise e
         except Exception as e:
             logger.exception(
                 "User registration failed", email=input.get("email"), error=str(e)

@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from karrio.server.core.utils import ConfirmationToken, send_email
 from karrio.server.user.serializers import TokenSerializer
+from karrio.server.user.utils import get_dashboard_link
 from karrio.server.conf import settings
 from karrio.server.serializers import (
     save_many_to_many_data,
@@ -185,6 +186,8 @@ class RequestEmailChangeMutation(utils.BaseMutation):
     def mutate(
         info: Info, email: str, password: str, redirect_url: str
     ) -> "RequestEmailChangeMutation":
+        link = get_dashboard_link("/email/change")
+
         try:
             token = ConfirmationToken.for_data(
                 user=info.context.request.user,
@@ -198,7 +201,7 @@ class RequestEmailChangeMutation(utils.BaseMutation):
                 text_template="karrio/email_change_email.txt",
                 context=dict(
                     token=token,
-                    link=redirect_url,
+                    link=link,
                 ),
                 expiry=(datetime.datetime.now() + datetime.timedelta(hours=2)),
             )

@@ -55,6 +55,9 @@ WORK_DIR = config("WORK_DIR", default="")
 Path(WORK_DIR).mkdir(parents=True, exist_ok=True)
 
 USE_HTTPS = config("USE_HTTPS", default=False, cast=bool)
+# Public address of the dashboard, for the links in account mails (password reset,
+# email change, sign-up). Without it those mails are not sent.
+DASHBOARD_URL = config("DASHBOARD_URL", default="")
 ALLOWED_HOSTS = config("ALLOWED_HOSTS", default="*").split(",")
 CSRF_TRUSTED_ORIGINS = config("CSRF_TRUSTED_ORIGINS", default="http://*").split(",")
 

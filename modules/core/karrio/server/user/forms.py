@@ -5,7 +5,7 @@ from django.contrib.auth.forms import UserCreationForm
 from django.utils.translation import gettext_lazy as _
 
 from karrio.server.conf import settings
-from karrio.server.user.utils import send_email
+from karrio.server.user.utils import get_dashboard_link, send_email
 
 
 class SignUpForm(UserCreationForm):
@@ -14,6 +14,10 @@ class SignUpForm(UserCreationForm):
     class Meta:
         model = get_user_model()
         fields = ("email", "full_name")
+
+    def clean_redirect_url(self):
+        # The link of the confirmation mail comes from the settings.
+        return get_dashboard_link("/email") if settings.EMAIL_ENABLED else ""
 
     @transaction.atomic
     def save(self, commit=True):

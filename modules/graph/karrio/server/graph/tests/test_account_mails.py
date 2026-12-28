@@ -1,0 +1,225 @@
+"""Links in account mails."""
+
+import re
+from unittest import mock
+
+from django.contrib.auth import get_user_model
+from django.core import mail
+from django.test import override_settings
+
+from karrio.server.core.logging import logger
+from karrio.server.graph.tests.base import GraphTestCase
+
+User = get_user_model()
+
+
+class InlineThread:
+    """Runs the target in the test itself, so its mail is in the outbox."""
+
+    def __init__(self, target, args=()):
+        self.start = lambda: target(*args)
+
+
+@override_settings(
+    DASHBOARD_URL="https://app.example.com",
+    EMAIL_ENABLED=True,
+    ALLOW_SIGNUP=True,
+)
+class AccountMailTestCase(GraphTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.reset_user = User.objects.create_user("known@example.com", "test")
+
+    def setUp(self):
+        super().setUp()
+        thread = mock.patch("karrio.server.user.utils.Thread", InlineThread)
+        thread.start()
+        self.addCleanup(thread.stop)
+
+    def request_password_reset(
+        self,
+        email="known@example.com",
+        redirect_url="https://app.example.com/password/reset",
+    ):
+        return self.query(
+            """
+            mutation request_password_reset($data: RequestPasswordResetMutationInput!) {
+              request_password_reset(input: $data) {
+                email
+                redirect_url
+              }
+            }
+            """,
+            operation_name="request_password_reset",
+            variables=dict(data=dict(email=email, redirect_url=redirect_url)),
+        )
+
+    def request_email_change(
+        self,
+        email="changed@example.com",
+        redirect_url="https://app.example.com/email/change",
+    ):
+        return self.query(
+            """
+            mutation request_email_change($data: RequestEmailChangeMutationInput!) {
+              request_email_change(input: $data) {
+                user {
+                  email
+                }
+              }
+            }
+            """,
+            operation_name="request_email_change",
+            variables=dict(
+                data=dict(email=email, password="test", redirect_url=redirect_url)
+            ),
+        )
+
+    def register_user(
+        self,
+        email="signup@example.com",
+        redirect_url="https://app.example.com/email",
+    ):
+        return self.query(
+            """
+            mutation register_user($data: RegisterUserMutationInput!) {
+              register_user(input: $data) {
+                user {
+                  email
+                }
+              }
+            }
+            """,
+            operation_name="register_user",
+            variables=dict(
+                data=dict(
+                    email=email,
+                    full_name="Sign Up",
+                    password1="TestPassword123!",
+                    password2="TestPassword123!",
+                    redirect_url=redirect_url,
+                )
+            ),
+        )
+
+
+class TestAccountMailLinks(AccountMailTestCase):
+    def assertLinks(self, pattern):
+        """One mail was sent, and every address in it matches the pattern."""
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox.pop()
+        parts = [message.body, *[html for html, _ in message.alternatives]]
+        links = [
+            _ for part in parts for _ in re.findall(r"[^\s\"<>]+://[^\s\"<]+", part)
+        ]
+
+        self.assertTrue(links)
+        for link in links:
+            self.assertRegex(link, pattern)
+        self.assertNotIn("other.example.org", str(message.message()))
+
+        return links
+
+    def test_links_use_the_dashboard_address(self):
+        for origin in ["https://app.example.com", "https://other.example.org"]:
+            for dashboard_url in [
+                "https://app.example.com",
+                "https://app.example.com/",
+            ]:
+                with self.subTest(origin=origin, dashboard_url=dashboard_url):
+                    User.objects.filter(email="signup@example.com").delete()
+
+                    with override_settings(DASHBOARD_URL=dashboard_url):
+                        self.assertResponseNoErrors(
+                            self.request_password_reset(
+                                redirect_url=f"{origin}/password/reset"
+                            )
+                        )
+                        self.assertLinks(
+                            r"^https://app\.example\.com/password/reset"
+                            r"\?uidb64=[\w-]+&token=[\w-]+$"
+                        )
+
+                        self.assertResponseNoErrors(
+                            self.request_email_change(
+                                redirect_url=f"{origin}/email/change"
+                            )
+                        )
+                        self.assertLinks(
+                            r"^https://app\.example\.com/email/change\?token=[\w.-]+$"
+                        )
+
+                        self.assertResponseNoErrors(
+                            self.register_user(redirect_url=f"{origin}/email")
+                        )
+                        self.assertLinks(r"^https://app\.example\.com/email/[\w.=-]+$")
+
+    def test_reset_subject_names_the_dashboard(self):
+        self.assertResponseNoErrors(self.request_password_reset())
+
+        self.assertEqual(mail.outbox[0].subject, "Password reset on app.example.com")
+
+    def test_reset_link_sets_a_new_password(self):
+        self.request_password_reset(redirect_url="https://other.example.org/reset")
+        link = self.assertLinks(r"^https://app\.example\.com/password/reset\?")[0]
+        uid, token = re.search(r"uidb64=(.+)&token=(.+)$", link).groups()
+
+        response = self.query(
+            """
+            mutation confirm_password_reset($data: ConfirmPasswordResetMutationInput!) {
+              confirm_password_reset(input: $data) {
+                user {
+                  email
+                }
+              }
+            }
+            """,
+            operation_name="confirm_password_reset",
+            variables=dict(
+                data=dict(
+                    uid=uid,
+                    token=token,
+                    new_password1="NewPassword123!",
+                    new_password2="NewPassword123!",
+                )
+            ),
+        )
+
+        self.assertResponseNoErrors(response)
+        self.reset_user.refresh_from_db()
+        self.assertTrue(self.reset_user.check_password("NewPassword123!"))
+
+    def test_no_mail_without_a_dashboard_address(self):
+        records = []
+        sink = logger.add(records.append, format="{message}")
+        self.addCleanup(logger.remove, sink)
+
+        for dashboard_url in ["", None, "app.example.com"]:
+            for name, request in [
+                ("password_reset", self.request_password_reset),
+                ("email_change", self.request_email_change),
+                ("sign_up", self.register_user),
+            ]:
+                with self.subTest(mail=name, dashboard_url=dashboard_url):
+                    records.clear()
+
+                    with override_settings(DASHBOARD_URL=dashboard_url):
+                        known = request("known@example.com")
+                        unknown = request("unknown@example.com")
+
+                    self.assertIsNotNone(known.data.get("errors"), known.data)
+                    self.assertEqual(known.data, unknown.data)
+                    self.assertEqual(mail.outbox, [])
+                    self.assertEqual(
+                        len([_ for _ in records if _.startswith("DASHBOARD_URL ")]), 2
+                    )
+
+        self.assertFalse(User.objects.filter(email="unknown@example.com").exists())
+
+    def test_sign_up_without_mail_needs_no_dashboard_address(self):
+        with override_settings(DASHBOARD_URL="", EMAIL_ENABLED=False):
+            self.assertResponseNoErrors(self.register_user())
+
+        self.assertTrue(User.objects.filter(email="signup@example.com").exists())
+        self.assertEqual(mail.outbox, [])

@@ -1,6 +1,7 @@
 from unittest.mock import patch, MagicMock
 from karrio.server.graph.tests.base import GraphTestCase
 from django.contrib.auth import get_user_model
+from django.test import override_settings
 
 User = get_user_model()
 
@@ -146,6 +147,7 @@ class TestUserRegistration(GraphTestCase):
         self.assertIn("Signup is not allowed", str(response.data["errors"][0]))
 
 
+@override_settings(DASHBOARD_URL="http://example.com")
 class TestPasswordReset(GraphTestCase):
 
     def setUp(self):

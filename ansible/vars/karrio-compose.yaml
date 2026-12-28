@@ -39,6 +39,10 @@ compose:
         EMAIL_HOST_USER: "{{ email_host_user }}"
         EMAIL_HOST_PASSWORD: "{{ email_host_password }}"
         EMAIL_FROM_ADDRESS: "{{ email_from_address }}"
+        # The dashboard address in the links of account mails (password reset,
+        # email change, sign-up), the same as NEXT_PUBLIC_DASHBOARD_URL below.
+        # Empty = those mails are not sent.
+        DASHBOARD_URL: "https://{{ domains.app }}"
         # Empty DSN = Sentry stays off (settings/apm.py gates on it).
         SENTRY_DSN: "{{ sentry_dsn | default('') }}"
         SENTRY_ENVIRONMENT: "{{ env | default('staging') }}"
@@ -130,6 +134,8 @@ compose:
         EMAIL_HOST_USER: "{{ email_host_user }}"
         EMAIL_HOST_PASSWORD: "{{ email_host_password }}"
         EMAIL_FROM_ADDRESS: "{{ email_from_address }}"
+        # Same value as on api.
+        DASHBOARD_URL: "https://{{ domains.app }}"
         SENTRY_DSN: "{{ sentry_dsn | default('') }}"
         SENTRY_ENVIRONMENT: "{{ env | default('staging') }}"
         # How often background_trackers_update re-reads a tracker at the

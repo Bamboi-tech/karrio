@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from karrio.server.core.utils import ConfirmationToken, send_email
 from karrio.server.user.serializers import TokenSerializer
+from karrio.server.user.utils import get_dashboard_link
 from karrio.server.conf import settings
 from karrio.server.serializers import (
     save_many_to_many_data,
@@ -24,6 +25,7 @@ import karrio.server.manager.serializers as manager_serializers
 import karrio.server.graph.schemas.base.inputs as inputs
 import karrio.server.graph.schemas.base.types as types
 import karrio.server.graph.serializers as serializers
+import karrio.server.graph.throttles as throttles
 import karrio.server.providers.models as providers
 import karrio.server.manager.models as manager
 import karrio.server.user.forms as user_forms
@@ -185,20 +187,29 @@ class RequestEmailChangeMutation(utils.BaseMutation):
     def mutate(
         info: Info, email: str, password: str, redirect_url: str
     ) -> "RequestEmailChangeMutation":
+        link = get_dashboard_link("/email/change")
+        form = forms.EmailChangeRequestForm(data=dict(email=email))
+
+        if not form.is_valid():
+            raise exceptions.ValidationError(form.errors)
+
+        new_email = form.cleaned_data["email"]
+        throttles.check_account_mail(info.context.request, new_email)
+
         try:
             token = ConfirmationToken.for_data(
                 user=info.context.request.user,
-                data=dict(new_email=email),
+                data=dict(new_email=new_email),
             )
 
             send_email(
-                emails=[email],
+                emails=[new_email],
                 subject="Confirm your new email address",
                 email_template="karrio/email_change_email.html",
                 text_template="karrio/email_change_email.txt",
                 context=dict(
                     token=token,
-                    link=redirect_url,
+                    link=link,
                 ),
                 expiry=(datetime.datetime.now() + datetime.timedelta(hours=2)),
             )
@@ -254,6 +265,8 @@ class RegisterUserMutation(utils.BaseMutation):
             )
 
         try:
+            throttles.check_account_mail(info.context.request, input.get("email"))
+
             form = user_forms.SignUpForm(data=input)
             if not form.is_valid():
                 errors = []
@@ -265,6 +278,9 @@ class RegisterUserMutation(utils.BaseMutation):
             user = form.save()
 
             return RegisterUserMutation(user=user)  # type:ignore
+        except exceptions.Throttled as e:
+            logger.info("User registration refused", error=str(e))
+            raise e
         except Exception as e:
             logger.exception(
                 "User registration failed", email=input.get("email"), error=str(e)
@@ -316,6 +332,9 @@ class RequestPasswordResetMutation(utils.BaseMutation):
         form = forms.ResetPasswordRequestForm(data=input)
 
         if form.is_valid():
+            throttles.check_account_mail(
+                info.context.request, form.cleaned_data["email"]
+            )
             form.save(request=info.context.request)
             return RequestPasswordResetMutation(**form.cleaned_data)  # type:ignore
         else:

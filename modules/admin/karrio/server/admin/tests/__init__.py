@@ -34,3 +34,6 @@ from karrio.server.admin.tests.test_auth import (  # noqa: F401
 from karrio.server.admin.tests.test_worker_signals import (  # noqa: F401
     TestWorkerTaskSignals,
 )
+from karrio.server.admin.tests.test_users import (  # noqa: F401
+    TestAdminCreateUserMail,
+)

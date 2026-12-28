@@ -16,3 +16,4 @@ from karrio.server.graph.tests.test_warehouse_worklist import *
 from karrio.server.graph.tests.test_manifests import *
 from karrio.server.graph.tests.test_shipments_list_cost import *
 from karrio.server.graph.tests.test_shipments_warm_cache import *
+from karrio.server.graph.tests.test_account_mails import *

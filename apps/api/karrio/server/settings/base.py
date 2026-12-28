@@ -55,6 +55,9 @@ WORK_DIR = config("WORK_DIR", default="")
 Path(WORK_DIR).mkdir(parents=True, exist_ok=True)
 
 USE_HTTPS = config("USE_HTTPS", default=False, cast=bool)
+# Public address of the dashboard, for the links in account mails (password reset,
+# email change, sign-up). Without it those mails are not sent.
+DASHBOARD_URL = config("DASHBOARD_URL", default="")
 ALLOWED_HOSTS = config("ALLOWED_HOSTS", default="*").split(",")
 CSRF_TRUSTED_ORIGINS = config("CSRF_TRUSTED_ORIGINS", default="http://*").split(",")
 
@@ -503,6 +506,8 @@ PERMISSION_CLASSES = [
 # - ANON_RATE_LIMIT: Rate limit for anonymous users (default: "60/minute")
 # - USER_RATE_LIMIT: Rate limit for authenticated users (default: "600/minute")
 # - CARRIER_REQUEST_RATE_LIMIT: Rate limit for carrier requests (default: "300/minute")
+# - ACCOUNT_MAIL_RATE_LIMIT: Password resets, email changes and sign-ups per client address (default: "10/hour")
+# - ACCOUNT_MAIL_RECIPIENT_RATE_LIMIT: The same requests per email address (default: "5/hour")
 REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": PERMISSION_CLASSES,
     "DEFAULT_AUTHENTICATION_CLASSES": AUTHENTICATION_CLASSES,
@@ -522,6 +527,10 @@ REST_FRAMEWORK = {
         "anon": config("ANON_RATE_LIMIT", default="60/minute"),
         "user": config("USER_RATE_LIMIT", default="600/minute"),
         "carrier_request": config("CARRIER_REQUEST_RATE_LIMIT", default="300/minute"),
+        "account_mail": config("ACCOUNT_MAIL_RATE_LIMIT", default="10/hour"),
+        "account_mail_recipient": config(
+            "ACCOUNT_MAIL_RECIPIENT_RATE_LIMIT", default="5/hour"
+        ),
     },
     "DEFAULT_FILTER_BACKENDS": ("django_filters.rest_framework.DjangoFilterBackend",),
     "EXCEPTION_HANDLER": "karrio.server.core.exceptions.custom_exception_handler",

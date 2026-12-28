@@ -68,6 +68,14 @@ function discoverAppAssets() {
   return patterns;
 }
 
+// The carrier logos: the bundled files and the ones the image route draws, with
+// and without a domain segment.
+const CARRIER_IMAGE_SOURCES = [
+  '/carriers/:name',
+  '/api/images/:name',
+  '/:domain/api/images/:name',
+];
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
@@ -115,6 +123,22 @@ const nextConfig = {
           },
         ],
       },
+      // Later rules win, so these replace the policy above. An SVG that is opened
+      // by itself is a document: it can use its inline styles and nothing else.
+      ...CARRIER_IMAGE_SOURCES.map((source) => ({
+        source,
+        headers: [
+          {
+            key: 'Content-Security-Policy',
+            value:
+              "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'",
+          },
+          {
+            key: 'X-Content-Type-Options',
+            value: 'nosniff',
+          },
+        ],
+      })),
     ];
   },
   webpack: (config, { isServer, dev }) => {

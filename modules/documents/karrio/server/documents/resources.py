@@ -6,25 +6,29 @@ from django.conf import settings
 
 from karrio.server.core.logging import logger
 
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
 
 def is_document_resource(url: str) -> bool:
     """Tell whether a document can load this URL.
 
-    A data URL holds its own content. Other URLs need http or https and a
-    host from DOCUMENT_RESOURCE_HOSTS.
+    A data URL holds its own content. Other URLs need http or https, a host
+    from DOCUMENT_RESOURCE_HOSTS and the default port.
     """
     if url[:5].lower() == "data:":
         return True
 
     try:
         parts = urllib.parse.urlsplit(url)
+        port = parts.port
     except ValueError:
         return False
 
     return (
-        parts.scheme in ("http", "https")
+        parts.scheme in DEFAULT_PORTS
         and "@" not in parts.netloc
         and parts.hostname in settings.DOCUMENT_RESOURCE_HOSTS
+        and port in (None, DEFAULT_PORTS[parts.scheme])
     )
 
 

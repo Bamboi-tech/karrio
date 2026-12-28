@@ -17,6 +17,24 @@ User = get_user_model()
 MAILS_PER_CLIENT = 10
 MAILS_PER_RECIPIENT = 5
 
+# Values of DASHBOARD_URL that are no address a page can be added to.
+INCOMPLETE_DASHBOARD_URLS = [
+    "",
+    None,
+    "app.example.com",
+    "ftp://app.example.com",
+    "https://",
+    "http://",
+    "https:///base",
+    "https://:443",
+    "https://[app.example.com",
+    "https:// app.example.com",
+    "https://app.example.com\n",
+    "https://app.example.com?x=1",
+    "https://app.example.com?",
+    "https://app.example.com#x",
+]
+
 
 class InlineThread:
     """Runs the target in the test itself, so its mail is in the outbox."""
@@ -176,6 +194,20 @@ class TestAccountMailLinks(AccountMailTestCase):
                         )
                         self.assertLinks(r"^https://app\.example\.com/email/[\w.=-]+$")
 
+    def test_dashboard_address_with_a_base_path(self):
+        for dashboard_url in [
+            "https://app.example.com/base",
+            "https://app.example.com/base/",
+        ]:
+            with self.subTest(dashboard_url=dashboard_url):
+                with override_settings(DASHBOARD_URL=dashboard_url):
+                    self.assertResponseNoErrors(self.request_password_reset())
+
+                self.assertEqual(
+                    mail.outbox[0].subject, "Password reset on app.example.com"
+                )
+                self.assertLinks(r"^https://app\.example\.com/base/password/reset\?")
+
     def test_reset_subject_names_the_dashboard(self):
         self.assertResponseNoErrors(self.request_password_reset())
 
@@ -216,7 +248,7 @@ class TestAccountMailLinks(AccountMailTestCase):
         sink = logger.add(records.append, format="{message}")
         self.addCleanup(logger.remove, sink)
 
-        for dashboard_url in ["", None, "app.example.com"]:
+        for dashboard_url in INCOMPLETE_DASHBOARD_URLS:
             for name, request in [
                 ("password_reset", self.request_password_reset),
                 ("email_change", self.request_email_change),
@@ -224,6 +256,7 @@ class TestAccountMailLinks(AccountMailTestCase):
             ]:
                 with self.subTest(mail=name, dashboard_url=dashboard_url):
                     records.clear()
+                    cache.clear()
 
                     with override_settings(DASHBOARD_URL=dashboard_url):
                         known = request("known@example.com")

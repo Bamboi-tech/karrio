@@ -1,4 +1,6 @@
+import re
 import datetime
+from urllib.parse import urlsplit
 from rest_framework import exceptions
 from django.utils.translation import gettext_lazy as _
 from django_email_verification.token_utils import default_token_generator
@@ -14,6 +16,20 @@ from karrio.server.conf import settings
 from karrio.server.core.logging import logger
 
 
+def _is_dashboard_url(url):
+    """Whether a value is an http(s) address that the path of a page can follow."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+
+    return (
+        parts.scheme in ("http", "https")
+        and bool(parts.hostname)
+        and not re.search(r"[\s?#]", url)
+    )
+
+
 def get_dashboard_link(page):
     """Return the address of a dashboard page, for the link in an account mail.
 
@@ -22,9 +38,9 @@ def get_dashboard_link(page):
     """
     dashboard_url = settings.DASHBOARD_URL or ""
 
-    if not dashboard_url.startswith(("https://", "http://")):
+    if not _is_dashboard_url(dashboard_url):
         logger.error(
-            "DASHBOARD_URL is not set to an http(s) address: "
+            "DASHBOARD_URL is not set to an http(s) address without a query: "
             "account mails with a link are not sent"
         )
         raise exceptions.APIException(

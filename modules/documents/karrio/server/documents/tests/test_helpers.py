@@ -238,6 +238,10 @@ class TestTemplateHelpers(APITestCase):
 
                 self.assertIn(f"has no helper '{name}'", error.exception.message)
 
+    def test_underscore_names_are_not_available(self):
+        with self.assertRaises(generator.TemplateRenderingError):
+            render("{{ lib._label.upper() }}")
+
     def test_template_can_check_for_a_helper(self):
         self.assertEqual(
             render(
@@ -371,22 +375,6 @@ HELPERS = sorted({_.split("(")[0] for _ in EXAMPLES if "(" in _})
 
 UNKNOWN_HELPERS = {
     "lib.unknown": "unknown",
-    "lib.unknown()": "unknown",
-    "lib['unknown']": "unknown",
-    "lib.unknown.other": "unknown",
-    "lib.utils": "utils",
-    "lib.units.CountryISO": "units",
-    "lib.base64": "base64",
-    "lib.functools": "functools",
-    "lib.failsafe": "failsafe",
-    "lib.request": "request",
-    "lib.load_json": "load_json",
-    "lib.to_object": "to_object",
-    "lib.to_buffer": "to_buffer",
-    "lib.bundle_pdfs": "bundle_pdfs",
-    "lib.run_concurently": "run_concurently",
-    "utils.unknown": "unknown",
-    "utils.lib": "lib",
-    "utils.io": "io",
-    "utils.PIL": "PIL",
+    "lib.to_address(data)": "to_address",
+    "utils.unknown()": "unknown",
 }

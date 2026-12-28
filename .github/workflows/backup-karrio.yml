@@ -43,10 +43,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Ansible, collections, and roles
-        run: |
-          pip install ansible
-          ansible-galaxy install -r requirements.yaml
+      # No ansible-galaxy install: the playbook only uses ansible.builtin, and a
+      # Galaxy outage must not stop the backup (27 and 28 December 2026).
+      - name: Install Ansible
+        run: pip install ansible
 
       - name: Write Ansible vault password
         env:

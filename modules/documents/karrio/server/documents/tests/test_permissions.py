@@ -1,12 +1,14 @@
 import json
+import types
 import base64
 from unittest import mock
 
 from django.urls import reverse
 from django.contrib.auth import get_user_model
-from rest_framework import status
+from rest_framework import exceptions, status
 from rest_framework.test import APIClient
 
+import karrio.server.graph.utils as graph_utils
 import karrio.server.core.permissions as permissions
 import karrio.server.documents.views.templates as views
 from karrio.server.user.models import Token
@@ -138,6 +140,37 @@ class TestDocumentPermissionsREST(APITestCase):
         ]:
             with self.subTest(view=view.__name__):
                 self.assertIn(permissions.AllowEnabledAPI, view.permission_classes)
+
+
+class TestStaffUsers(APITestCase):
+    def test_rest_and_graphql_agree(self):
+        """Test the users that can make changes, also when the staff value is not set"""
+        change = graph_utils.staff_required(lambda info: "changed")
+
+        for user, expected in [
+            (types.SimpleNamespace(is_staff=True), True),
+            (types.SimpleNamespace(is_staff=False), False),
+            (types.SimpleNamespace(is_staff=None), False),
+            (types.SimpleNamespace(), False),
+            (None, False),
+        ]:
+            with self.subTest(user=user):
+                request = types.SimpleNamespace(user=user, method="POST")
+                info = types.SimpleNamespace(
+                    context=types.SimpleNamespace(request=request)
+                )
+
+                self.assertIs(
+                    permissions.IsStaffOrReadOnly().has_permission(request, None),
+                    expected,
+                )
+
+                if expected:
+                    self.assertEqual(change(info), "changed")
+                    continue
+
+                with self.assertRaises(exceptions.PermissionDenied):
+                    change(info)
 
 
 class TestDocumentPermissionsGraphQL(GraphTestCase):

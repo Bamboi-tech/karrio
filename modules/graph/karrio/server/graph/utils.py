@@ -189,7 +189,7 @@ def authentication_required(func):
 def staff_required(func):
     @functools.wraps(func)
     def wrapper(info: Info, **kwargs):
-        if info.context.request.user.is_staff is False:
+        if not permissions.is_staff(info.context.request):
             raise exceptions.PermissionDenied()
 
         return func(info, **kwargs)

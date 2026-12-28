@@ -4,4 +4,9 @@ collections:
   - name: community.docker
 
 roles:
+  # From GitHub, so that a deploy does not depend on galaxy.ansible.com. The version is
+  # the commit of tag v2.5.3; a commit cannot be moved the way a tag can.
   - name: nickjj.docker
+    src: https://github.com/nickjj/ansible-docker.git
+    scm: git
+    version: 15b1741a2e1dff876d7222cc7b34d23495407939 # v2.5.3

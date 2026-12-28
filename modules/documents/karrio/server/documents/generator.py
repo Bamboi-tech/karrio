@@ -10,6 +10,7 @@ import weasyprint.text.fonts as fonts
 import karrio.lib as lib
 import karrio.server.documents.utils as utils
 import karrio.server.documents.helpers as helpers
+import karrio.server.documents.resources as resources
 import karrio.server.core.dataunits as dataunits
 import karrio.server.orders.models as order_models
 import karrio.server.manager.models as manager_models
@@ -164,7 +165,9 @@ class Documents:
         # Handle PDF generation errors
         try:
             buffer = io.BytesIO()
-            html = weasyprint.HTML(string=content)
+            html = weasyprint.HTML(
+                string=content, url_fetcher=resources.DocumentFetcher()
+            )
             html.write_pdf(
                 buffer,
                 stylesheets=STYLESHEETS,

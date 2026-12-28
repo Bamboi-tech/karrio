@@ -78,6 +78,9 @@ compose:
         # Redis and re-warmed by the worker (PRDs/SHIPMENTS_WARM_LIST_CACHE.md).
         # Empty = off. The worker needs the same value.
         SHIPMENTS_WARM_USERS: "{{ shipments_warm_users | default('') }}"
+        # Hosts that a document can load images, stylesheets and fonts from:
+        # comma-separated. The worker needs the same value.
+        DOCUMENT_RESOURCE_HOSTS: "{{ document_resource_hosts | default('cdn.jsdelivr.net') }}"
       # GET / is the metadata endpoint (touches constance -> Postgres), so a
       # 200 proves Django, the DB and Redis cache are up. The header avoids
       # the SECURE_SSL_REDIRECT 301 (USE_HTTPS=True) so curl -f sees a real
@@ -172,6 +175,8 @@ compose:
         # Same value as on api: the worker re-warms these users' lists and
         # moves the data version when the tracking pulse changes shipments.
         SHIPMENTS_WARM_USERS: "{{ shipments_warm_users | default('') }}"
+        # Same value as on api.
+        DOCUMENT_RESOURCE_HOSTS: "{{ document_resource_hosts | default('cdn.jsdelivr.net') }}"
       # 2 huey workers; see api for why limits exist at all.
       mem_limit: 900m
 

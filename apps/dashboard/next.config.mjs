@@ -71,7 +71,7 @@ function discoverAppAssets() {
 // The carrier logos: the bundled files and the ones the image route draws, with
 // and without a domain segment.
 const CARRIER_IMAGE_SOURCES = [
-  '/carriers/:name',
+  '/carriers/:path+',
   '/api/images/:name',
   '/:domain/api/images/:name',
 ];

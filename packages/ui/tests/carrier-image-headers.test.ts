@@ -37,6 +37,7 @@ describe("carrier image headers", () => {
   it.each([
     "/carriers/ups_icon.svg",
     "/carriers/acme_logo.svg?background=%2523fff",
+    "/carriers/a/carriers/b_logo.svg",
     "/api/images/acme_logo.svg",
     "/api/images/acme_logo.svg?background=%23fff",
     "/example.com/api/images/acme_icon.svg",

@@ -3,6 +3,8 @@ import { NextRequest } from "next/server";
 
 // The notations a carrier's `brand_color` and `text_color` come in (#rrggbb
 // from the colour inputs) and the one of the default text colour (#rgb).
+// Any other notation a connection was given through the API is drawn in the
+// default colour.
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 
 // Control characters that XML 1.0 has no notation for.

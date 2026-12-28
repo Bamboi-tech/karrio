@@ -6,7 +6,6 @@ import karrio.server.graph.schemas.base as base
 import karrio.server.graph.schemas.documents.mutations as mutations
 import karrio.server.graph.schemas.documents.inputs as inputs
 import karrio.server.graph.schemas.documents.types as types
-import karrio.server.documents.models as models
 
 extra_types: list = []
 
@@ -39,8 +38,4 @@ class Mutation:
     def delete_document_template(
         self, info: Info, input: base.inputs.DeleteMutationInput
     ) -> base.mutations.DeleteMutation:
-        return base.mutations.DeleteMutation.mutate(
-            info,
-            model=models.DocumentTemplate,
-            **input.to_dict()
-        )
+        return mutations.delete_document_template(info, **input.to_dict())

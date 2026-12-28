@@ -16,7 +16,7 @@
 name: karrio-tests
 
 # None of the jobs below reads anything under ansible/ except ansible/files (the worker
-# health probe and its tests). A push that only changes the deployment, such as a release
+# health probe and the ansible tests) and the backup playbook that is tested there. A push that only changes the deployment, such as a release
 # pin in ansible/vars, therefore starts no run. Add a path here when a job starts to read
 # another file under ansible/.
 on:
@@ -25,6 +25,7 @@ on:
       - "**"
       - "!ansible/**"
       - "ansible/files/**"
+      - "ansible/backup-karrio.yaml"
 
 # A newer push to a branch cancels the run of the older one. Runs on main are never
 # cancelled or held back: each gets a group of its own.
@@ -68,7 +69,10 @@ jobs:
       - name: Setup SDK env
         run: ./bin/setup-sdk-env -v
 
-      - name: Test the worker health probe
+      - name: Install Ansible for the backup playbook test
+        run: uv tool install ansible-core==2.21.4
+
+      - name: Test the worker health probe and the backup playbook
         run: .venv/karrio/bin/python -m unittest discover -v -s ansible/files
 
       - name: Run SDK typechecks

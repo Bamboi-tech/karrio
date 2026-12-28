@@ -14,6 +14,7 @@
   vars:
     db_container: karrio-db-1
     backup_dir: /tmp/karrio-backups
+    backup_file: "{{ backup_dir }}/karrio-{{ env | default('staging') }}-{{ ansible_date_time.iso8601_basic_short }}.sql.gz"
     gcs_bucket: "gs://bamboi-karrio-backups"
   pre_tasks:
     - name: Load vars
@@ -22,24 +23,55 @@
       ansible.builtin.include_vars: "vault/env/{{ env | default('staging') }}.yaml"
 
   tasks:
-    - name: Create backup directory on VM
-      ansible.builtin.file:
-        path: "{{ backup_dir }}"
-        state: directory
-        mode: "0755"
+    # The dump holds customer data: only the user that runs this (root on the
+    # VM) can read it, and it is removed from the VM even when a step fails.
+    - name: Dump the database and upload it to GCS
+      block:
+        - name: Create backup directory on VM
+          ansible.builtin.file:
+            path: "{{ backup_dir }}"
+            state: directory
+            owner: "{{ ansible_facts['user_id'] }}"
+            mode: "0700"
 
-    - name: Dump database from container
-      ansible.builtin.shell:
-        cmd: >-
-          docker exec {{ db_container }}
-          pg_dump -U {{ database_username }} -d {{ database_name }} --no-owner
-          | gzip > {{ backup_dir }}/karrio-{{ env | default('staging') }}-{{ ansible_date_time.iso8601_basic_short }}.sql.gz
+        # Without pipefail the exit code is gzip's, so a failed pg_dump would
+        # pass as a good backup.
+        - name: Dump database from container
+          ansible.builtin.shell:
+            cmd: >-
+              set -o pipefail;
+              umask 077;
+              docker exec {{ db_container }}
+              pg_dump -U {{ database_username }} -d {{ database_name }} --no-owner
+              | gzip > {{ backup_file }}
+            executable: /bin/bash
 
-    - name: Upload backup to GCS bucket
-      ansible.builtin.shell:
-        cmd: "gcloud storage cp {{ backup_dir }}/*.sql.gz {{ gcs_bucket }}/{{ env | default('staging') }}/{{ ansible_date_time.date }}/"
+        # pg_dump writes this line last, so it proves that the dump is complete.
+        - name: Check that the dump is complete
+          ansible.builtin.shell:
+            cmd: >-
+              set -o pipefail;
+              gzip -dc {{ backup_file }}
+              | tail -n 20
+              | grep -F -- '-- PostgreSQL database dump complete' > /dev/null
+            executable: /bin/bash
+          changed_when: false
 
-    - name: Clean up backup directory on VM
-      ansible.builtin.file:
-        path: "{{ backup_dir }}"
-        state: absent
+        - name: Read the size of the dump
+          ansible.builtin.stat:
+            path: "{{ backup_file }}"
+            get_checksum: false
+          register: backup_stat
+
+        - name: Show the size of the dump
+          ansible.builtin.debug:
+            msg: "{{ backup_file | basename }}: {{ backup_stat.stat.size }} bytes"
+
+        - name: Upload backup to GCS bucket
+          ansible.builtin.command:
+            cmd: "gcloud storage cp {{ backup_file }} {{ gcs_bucket }}/{{ env | default('staging') }}/{{ ansible_date_time.date }}/"
+      always:
+        - name: Clean up backup directory on VM
+          ansible.builtin.file:
+            path: "{{ backup_dir }}"
+            state: absent

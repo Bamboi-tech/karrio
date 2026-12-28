@@ -118,6 +118,8 @@ ansible-playbook backup-karrio.yaml -e env=production
 
 Dumps postgres from the db container and uploads to `gs://bamboi-karrio-backups/<env>/<date>/`. The bucket and the production VM's upload permission are managed by `../terraform/storage.tf` (created by the **production** apply; backups older than 30 days are auto-deleted). Staging backups would additionally need a bucket IAM grant for the staging VM's service account.
 
+The run fails, and uploads nothing, when `pg_dump` fails or the dump misses its closing line. The dump's size is in the output of the run, so it can be compared with an earlier day without access to the bucket.
+
 A nightly GitHub Action (**Backup Karrio**) runs this for production.
 
 ## Prod → stage data sync

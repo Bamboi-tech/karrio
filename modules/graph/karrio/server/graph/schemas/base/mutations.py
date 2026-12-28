@@ -25,6 +25,7 @@ import karrio.server.manager.serializers as manager_serializers
 import karrio.server.graph.schemas.base.inputs as inputs
 import karrio.server.graph.schemas.base.types as types
 import karrio.server.graph.serializers as serializers
+import karrio.server.graph.throttles as throttles
 import karrio.server.providers.models as providers
 import karrio.server.manager.models as manager
 import karrio.server.user.forms as user_forms
@@ -187,6 +188,7 @@ class RequestEmailChangeMutation(utils.BaseMutation):
         info: Info, email: str, password: str, redirect_url: str
     ) -> "RequestEmailChangeMutation":
         link = get_dashboard_link("/email/change")
+        throttles.check_account_mail(info.context.request, email)
 
         try:
             token = ConfirmationToken.for_data(
@@ -265,6 +267,11 @@ class RegisterUserMutation(utils.BaseMutation):
                         errors.append(f"{field}: {message}")
                 raise Exception(". ".join(errors))
 
+            if settings.EMAIL_ENABLED:
+                throttles.check_account_mail(
+                    info.context.request, form.cleaned_data["email"]
+                )
+
             user = form.save()
 
             return RegisterUserMutation(user=user)  # type:ignore
@@ -319,6 +326,9 @@ class RequestPasswordResetMutation(utils.BaseMutation):
         form = forms.ResetPasswordRequestForm(data=input)
 
         if form.is_valid():
+            throttles.check_account_mail(
+                info.context.request, form.cleaned_data["email"]
+            )
             form.save(request=info.context.request)
             return RequestPasswordResetMutation(**form.cleaned_data)  # type:ignore
         else:

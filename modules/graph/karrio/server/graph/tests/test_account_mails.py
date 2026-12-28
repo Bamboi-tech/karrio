@@ -1,16 +1,21 @@
-"""Links in account mails."""
+"""Links in account mails, and the limits on requesting such a mail."""
 
 import re
 from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.core import mail
+from django.core.cache import cache
 from django.test import override_settings
+from rest_framework.throttling import SimpleRateThrottle
 
 from karrio.server.core.logging import logger
 from karrio.server.graph.tests.base import GraphTestCase
 
 User = get_user_model()
+
+MAILS_PER_CLIENT = 10
+MAILS_PER_RECIPIENT = 5
 
 
 class InlineThread:
@@ -33,6 +38,9 @@ class AccountMailTestCase(GraphTestCase):
 
     def setUp(self):
         super().setUp()
+        cache.clear()
+        self.addCleanup(cache.clear)
+
         thread = mock.patch("karrio.server.user.utils.Thread", InlineThread)
         thread.start()
         self.addCleanup(thread.stop)
@@ -103,6 +111,18 @@ class AccountMailTestCase(GraphTestCase):
             ),
         )
 
+    def set_client(self, address, proxy=None):
+        """Send the next requests from an address, as the proxy passes it on."""
+        self.client.credentials(
+            HTTP_AUTHORIZATION="Token " + self.token.key,
+            REMOTE_ADDR=proxy or address,
+            **({"HTTP_X_FORWARDED_FOR": address} if proxy else {}),
+        )
+
+    def assertLimited(self, response):
+        self.assertIsNotNone(response.data.get("errors"), response.data)
+        self.assertEqual(response.data["errors"][0].get("status_code"), 429)
+
 
 class TestAccountMailLinks(AccountMailTestCase):
     def assertLinks(self, pattern):
@@ -128,6 +148,7 @@ class TestAccountMailLinks(AccountMailTestCase):
                 "https://app.example.com/",
             ]:
                 with self.subTest(origin=origin, dashboard_url=dashboard_url):
+                    cache.clear()
                     User.objects.filter(email="signup@example.com").delete()
 
                     with override_settings(DASHBOARD_URL=dashboard_url):
@@ -223,3 +244,105 @@ class TestAccountMailLinks(AccountMailTestCase):
 
         self.assertTrue(User.objects.filter(email="signup@example.com").exists())
         self.assertEqual(mail.outbox, [])
+
+
+class TestAccountMailLimits(AccountMailTestCase):
+    def test_mails_per_recipient(self):
+        for index in range(MAILS_PER_RECIPIENT):
+            self.set_client(f"192.0.2.{index}")
+            self.assertResponseNoErrors(self.request_password_reset())
+
+        self.set_client("192.0.2.100")
+        self.assertLimited(self.request_password_reset())
+        self.assertLimited(self.request_password_reset("KNOWN@example.com"))
+        self.assertLimited(self.request_email_change("known@example.com"))
+        self.assertEqual(len(mail.outbox), MAILS_PER_RECIPIENT)
+
+        self.assertResponseNoErrors(self.request_password_reset("other@example.com"))
+
+    def test_mails_per_client(self):
+        """All kinds of account mails count together for one visitor."""
+        requests = [
+            self.request_password_reset,
+            self.request_email_change,
+            self.register_user,
+        ]
+        self.set_client("192.0.2.1")
+
+        for index in range(MAILS_PER_CLIENT):
+            self.assertResponseNoErrors(
+                requests[index % len(requests)](f"user{index}@example.com")
+            )
+
+        mail.outbox.clear()
+        for request in requests:
+            self.assertLimited(request("one-more@example.com"))
+        self.assertEqual(mail.outbox, [])
+        self.assertFalse(User.objects.filter(email="one-more@example.com").exists())
+
+        self.set_client("192.0.2.2")
+        self.assertResponseNoErrors(self.request_password_reset())
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_visitors_behind_the_proxy_are_counted_apart(self):
+        self.set_client("192.0.2.1", proxy="10.0.0.2")
+        for index in range(MAILS_PER_CLIENT):
+            self.assertResponseNoErrors(
+                self.request_password_reset(f"user{index}@example.com")
+            )
+        self.assertLimited(self.request_password_reset())
+
+        self.set_client("192.0.2.2", proxy="10.0.0.2")
+        self.assertResponseNoErrors(self.request_password_reset())
+
+    def test_limit_leaves_logins_and_api_calls_alone(self):
+        def anonymous(method, path, data=None):
+            self.client.credentials(REMOTE_ADDR="192.0.2.1")
+            return getattr(self.client, method)(path, data).status_code
+
+        login = dict(email="known@example.com", password="test")
+
+        self.set_client("192.0.2.1")
+        for index in range(MAILS_PER_CLIENT):
+            self.request_password_reset(f"user{index}@example.com")
+        self.assertLimited(self.request_password_reset())
+
+        self.assertEqual(anonymous("post", "/api/token", login), 201)
+        self.set_client("192.0.2.1")
+        self.assertEqual(self.client.get("/v1/shipments").status_code, 200)
+
+        # The other way around: a visitor at the API limit can still ask.
+        cache.clear()
+        with mock.patch.dict(SimpleRateThrottle.THROTTLE_RATES, anon="1/minute"):
+            anonymous("post", "/api/token", login)
+            self.assertEqual(anonymous("post", "/api/token", login), 429)
+            self.assertResponseNoErrors(self.request_password_reset())
+
+    def test_limits_end_after_an_hour(self):
+        now = mock.Mock(return_value=1_000_000.0)
+
+        with mock.patch.object(SimpleRateThrottle, "timer", now):
+            for _ in range(MAILS_PER_RECIPIENT):
+                self.assertResponseNoErrors(self.request_password_reset())
+            self.assertLimited(self.request_password_reset())
+
+            now.return_value += 3601
+            self.assertResponseNoErrors(self.request_password_reset())
+
+    def test_unknown_account_gets_the_same_answers(self):
+        def answers(email, address):
+            self.set_client(address)
+            return [
+                str(self.request_password_reset(email).data).replace(email, "EMAIL")
+                for _ in range(MAILS_PER_RECIPIENT + 1)
+            ]
+
+        known = answers("known@example.com", "192.0.2.1")
+        unknown = answers("unknown@example.com", "192.0.2.2")
+
+        self.assertEqual(known, unknown)
+        self.assertEqual(len(set(known)), 2)
+        self.assertEqual(
+            {recipient for message in mail.outbox for recipient in message.to},
+            {"known@example.com"},
+        )

@@ -25,6 +25,19 @@ class AllowEnabledAPI(permissions.BasePermission):
         return super().has_permission(request, view)
 
 
+class IsStaffOrReadOnly(permissions.BasePermission):
+    """
+    Every user can read, staff users can make changes.
+    """
+
+    def has_permission(self, request, view):
+        return request.method in permissions.SAFE_METHODS or is_staff(request)
+
+
+def is_staff(request) -> bool:
+    return bool(getattr(request.user, "is_staff", False))
+
+
 def check_permissions(context, keys: typing.List[str]):
     for check in PERMISSION_CHECKS:
         pydoc.locate(check)(context=context, keys=keys) # type: ignore

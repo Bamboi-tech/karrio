@@ -1,6 +1,6 @@
 import base64
 import django.urls as urls
-from rest_framework import status
+from rest_framework import exceptions, status
 from rest_framework.request import Request
 from rest_framework.response import Response
 import rest_framework.pagination as pagination
@@ -8,6 +8,7 @@ import rest_framework.pagination as pagination
 import karrio.lib as lib
 import karrio.server.openapi as openapi
 import karrio.server.core.views.api as api
+import karrio.server.core.permissions as permissions
 import karrio.server.documents.models as models
 import karrio.server.documents.generator as generator
 import karrio.server.documents.serializers as serializers
@@ -20,6 +21,10 @@ DocumentTemplates = serializers.PaginatedResult(
 
 
 class DocumentTemplateList(api.GenericAPIView):
+    permission_classes = [
+        *api.GenericAPIView.permission_classes,
+        permissions.IsStaffOrReadOnly,
+    ]
     queryset = models.DocumentTemplate.objects
     pagination_class = type(
         "CustomPagination",
@@ -80,6 +85,10 @@ class DocumentTemplateList(api.GenericAPIView):
 
 
 class DocumentTemplateDetail(api.APIView):
+    permission_classes = [
+        *api.APIView.permission_classes,
+        permissions.IsStaffOrReadOnly,
+    ]
 
     @openapi.extend_schema(
         tags=["Documents"],
@@ -168,6 +177,7 @@ class DocumentGenerator(api.BaseAPIView):
         """Generate any document.
         This API is designed to be used to generate GS1 labels,
         invoices and any document that requires external data.
+        A template or prefetch options in the request require a staff user.
         """
         try:
             data = serializers.DocumentData.map(data=request.data).data
@@ -177,6 +187,16 @@ class DocumentGenerator(api.BaseAPIView):
                     {"errors": [{"message": "template or template_id is required"}]},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+
+            # A stored template is open to every user, template text in the request
+            # (the template itself or its prefetch values) to staff users.
+            has_template_text = lib.identity(
+                data.get("template_id") is None
+                or bool((data.get("options") or {}).get("prefetch"))
+            )
+
+            if has_template_text and not permissions.is_staff(request):
+                raise exceptions.PermissionDenied()
 
             document_template = lib.identity(
                 None
@@ -225,6 +245,8 @@ class DocumentGenerator(api.BaseAPIView):
                     status=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 )
 
+        except exceptions.PermissionDenied:
+            raise
         except serializers.ValidationError as e:
             logger.error("Document validation error", error=str(e))
             return Response(

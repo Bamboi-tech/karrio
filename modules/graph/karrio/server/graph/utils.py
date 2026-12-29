@@ -186,6 +186,17 @@ def authentication_required(func):
     return wrapper
 
 
+def staff_required(func):
+    @functools.wraps(func)
+    def wrapper(info: Info, **kwargs):
+        if not permissions.is_staff(info.context.request):
+            raise exceptions.PermissionDenied()
+
+        return func(info, **kwargs)
+
+    return wrapper
+
+
 def password_required(func):
     @functools.wraps(func)
     def wrapper(info: Info, **kwargs):

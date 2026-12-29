@@ -3,6 +3,7 @@ import strawberry
 from strawberry.types import Info
 
 import karrio.server.graph.utils as utils
+import karrio.server.graph.schemas.base.mutations as base
 import karrio.server.graph.schemas.documents.types as types
 import karrio.server.graph.schemas.documents.inputs as inputs
 import karrio.server.documents.serializers as serializers
@@ -15,6 +16,7 @@ class CreateDocumentTemplateMutation(utils.BaseMutation):
 
     @staticmethod
     @utils.authentication_required
+    @utils.staff_required
     def mutate(
         info: Info, **input: inputs.CreateDocumentTemplateMutationInput
     ) -> "CreateDocumentTemplateMutation":
@@ -33,6 +35,7 @@ class UpdateDocumentTemplateMutation(utils.BaseMutation):
 
     @staticmethod
     @utils.authentication_required
+    @utils.staff_required
     def mutate(
         info: Info, **input: inputs.UpdateDocumentTemplateMutationInput
     ) -> "UpdateDocumentTemplateMutation":
@@ -49,3 +52,9 @@ class UpdateDocumentTemplateMutation(utils.BaseMutation):
         serializer.is_valid(raise_exception=True)
 
         return UpdateDocumentTemplateMutation(template=serializer.save())  # type:ignore
+
+
+@utils.authentication_required
+@utils.staff_required
+def delete_document_template(info: Info, **input) -> base.DeleteMutation:
+    return base.DeleteMutation.mutate(info, model=models.DocumentTemplate, **input)

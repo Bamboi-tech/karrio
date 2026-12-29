@@ -9,12 +9,15 @@ import weasyprint.text.fonts as fonts
 
 import karrio.lib as lib
 import karrio.server.documents.utils as utils
+import karrio.server.documents.helpers as helpers
+import karrio.server.documents.resources as resources
 import karrio.server.core.dataunits as dataunits
 import karrio.server.orders.models as order_models
 import karrio.server.manager.models as manager_models
 import karrio.server.documents.models as document_models
 import karrio.server.orders.serializers as orders_serializers
 import karrio.server.manager.serializers as manager_serializers
+from karrio.server.core.logging import logger
 
 FONT_CONFIG = fonts.FontConfiguration()
 PAGE_SEPARATOR = '<p style="page-break-before: always"></p>'
@@ -86,22 +89,26 @@ class Documents:
             dict(filename=kwargs.get("doc_name")) if kwargs.get("doc_name") else {}
         )
 
+        # The names that every page and prefetch value can use next to its context.
+        # The units are a copy, so a template that edits them changes this document only.
+        shared_names = dict(
+            metadata=helpers.to_plain(metadata),
+            units=helpers.to_plain(UNITS),
+            utils=helpers.UTILS,
+            lib=helpers.LIB,
+        )
+
         def safe_render_prefetch(ctx):
             """Safely render prefetch templates with error handling"""
             result = {}
             for key, value in options.get("prefetch", {}).items():
                 try:
                     template_obj = SANDBOXED_ENV.from_string(value)
-                    rendered = template_obj.render(
-                        **ctx,
-                        metadata=metadata,
-                        units=UNITS,
-                        utils=utils,
-                        lib=lib,
-                    )
+                    rendered = template_obj.render(**ctx, **shared_names)
                     result[key] = str(rendered or "")
                 except jinja2.TemplateError as e:
                     # Log the error but continue with empty string
+                    logger.warning(f"Document prefetch value '{key}' left empty: {e}")
                     result[key] = ""
             return result
 
@@ -121,17 +128,13 @@ class Documents:
             all_contexts = [{"data": data} if data else {}]
 
         rendered_pages = []
-        for ctx in all_contexts:
+        for ctx in helpers.to_plain(all_contexts):
             try:
                 # Add prefetch data safely
                 ctx_with_prefetch = {**ctx, "prefetch": safe_render_prefetch(ctx)}
 
                 rendered_page = jinja_template.render(
-                    **ctx_with_prefetch,
-                    metadata=metadata,
-                    units=UNITS,
-                    utils=utils,
-                    lib=lib,
+                    **ctx_with_prefetch, **shared_names
                 )
                 rendered_pages.append(rendered_page)
             except jinja2.UndefinedError as e:
@@ -162,7 +165,9 @@ class Documents:
         # Handle PDF generation errors
         try:
             buffer = io.BytesIO()
-            html = weasyprint.HTML(string=content)
+            html = weasyprint.HTML(
+                string=content, url_fetcher=resources.DocumentFetcher()
+            )
             html.write_pdf(
                 buffer,
                 stylesheets=STYLESHEETS,

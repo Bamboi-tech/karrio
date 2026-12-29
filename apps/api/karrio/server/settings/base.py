@@ -222,6 +222,14 @@ SHIPMENTS_WARM_USERS = [
     for email in config("SHIPMENTS_WARM_USERS", default="").split(",")
     if email.strip()
 ]
+# Hosts that the template of a document can load images, stylesheets and fonts
+# from, over http(s) and the default port. Empty: a template loads data URLs only.
+# The generator loads its own stylesheet at start, apart from this list.
+DOCUMENT_RESOURCE_HOSTS = [
+    host.strip().lower()
+    for host in config("DOCUMENT_RESOURCE_HOSTS", default="cdn.jsdelivr.net").split(",")
+    if host.strip()
+]
 WORKFLOW_MANAGEMENT = (
     importlib.util.find_spec("karrio.server.automation") is not None  # type:ignore
 ) and config("WORKFLOW_MANAGEMENT", default=(True if DEBUG else False), cast=bool)

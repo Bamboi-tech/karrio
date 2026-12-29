@@ -1,5 +1,6 @@
 import unittest
-from unittest.mock import ANY
+from unittest.mock import ANY, patch
+from jinja2.exceptions import SecurityError
 from karrio.core.utils import DP, Serializable
 from karrio.core.models import ShipmentRequest
 from karrio.universal.mappers.shipping_proxy import (
@@ -49,6 +50,37 @@ class TestUniversalShipping(unittest.TestCase):
             DP.to_dict(shipment),
             ParsedMultiPieceShipmentResponse,
         )
+
+    def test_label_template_formats_the_shipment(self):
+        self.assertEqual(
+            self.render_label(
+                "{{ shipment.recipient.city | upper }} {{ carrier['services'] | length }}"
+                "{% for item in items %} {{ item.get('sku', '-') }}{% endfor %}"
+                " {{ package_index }}/{{ total_packages }} {{ units.CountryISO.CA }}"
+            ),
+            "OTTAWA 2 SKU-1 1/1 124",
+        )
+
+    def test_label_template_reads_public_names_only(self):
+        for expression in ["service_name.__len__()", "items.__len__()"]:
+            with self.subTest(expression=expression):
+                with self.assertRaises(SecurityError):
+                    self.render_label("{{ %s }}" % expression)
+
+    def render_label(self, template: str) -> str:
+        """Return the label text that a template writes for the test shipment."""
+        proxy = ShippingMixinProxy(
+            ShippingMixinSettings(
+                **{**settings_data, "label_template": dict(slug="a", template=template)}
+            )
+        )
+
+        with patch("karrio.addons.label.render_label", return_value="") as render:
+            proxy.create_shipment(
+                Serializable(ShipmentRequest(**shipment_request_data))
+            )
+
+        return render.call_args.kwargs["label"]
 
 
 if __name__ == "__main__":

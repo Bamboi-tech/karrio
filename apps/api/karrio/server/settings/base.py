@@ -17,6 +17,7 @@ import dj_database_url
 
 from pathlib import Path
 from datetime import timedelta
+from django.conf import global_settings
 from django.urls import reverse_lazy
 from corsheaders.defaults import default_headers
 from django.core.management.utils import get_random_secret_key
@@ -406,6 +407,8 @@ import sys as _sys
 if "test" in _sys.argv or "karrio" in _sys.argv[0]:
     PASSWORD_HASHERS = [
         "django.contrib.auth.hashers.MD5PasswordHasher",
+        # Passwords that are stored with Django's default hashers verify too.
+        *global_settings.PASSWORD_HASHERS,
     ]
 
 if config("DATABASE_URL", default=None):
